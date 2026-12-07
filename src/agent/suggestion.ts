@@ -19,7 +19,7 @@ import { requestText, type OwnerRequest } from '../consents/request.js';
 import { readJsonColumn, withPrincipal, type Db } from '../db/client.js';
 import { getMessages, type Locale } from '../i18n/messages.js';
 import { fenced } from '../llm/data.js';
-import { LlmError, type LlmClient } from '../llm/client.js';
+import { LlmError, type LlmModel } from '../llm/client.js';
 import { enqueueJob } from '../jobs/queue.js';
 import { matrixLocalpartOfPrincipal } from '../principals/identity.js';
 import { ensurePrincipal } from '../principals/repository.js';
@@ -56,6 +56,7 @@ import {
 } from '../suggestions/slots.js';
 import type { Proposal } from '../suggestions/text.js';
 import type { Admission } from './admission.js';
+import { callerOf } from './attribution.js';
 import {
 	dateIn,
 	describeMoment,
@@ -160,7 +161,7 @@ export type SuggestionResult =
 export interface SuggestionDeps {
 	readonly config: Config;
 	readonly db: Db;
-	readonly llm: LlmClient;
+	readonly llm: LlmModel;
 	readonly contracts: ContractCatalog;
 	readonly admission: Admission;
 	readonly gate: TurnGate;
@@ -1224,7 +1225,7 @@ export function makeSuggestionRunner(deps: SuggestionDeps): SuggestionRunner {
 				try {
 					turn = await runTurn(
 						{
-							llm,
+							llm: llm.as(callerOf(owner, 'suggestion', turnLog)),
 							tools: registry,
 							log: turnLog,
 							maxToolCalls: suggestionMaxToolCalls(config),

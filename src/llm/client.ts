@@ -47,6 +47,8 @@ export interface LlmCallOptions {
 	readonly model?: string;
 }
 
+// A model as one caller uses it, made by `LlmModel.as`: a Twake gateway is told by each call it
+// makes whose it is and why
 export interface LlmClient {
 	readonly model: string;
 	// The token budget of a call that does not set its own
@@ -58,9 +60,35 @@ export interface LlmClient {
 	): Promise<LlmCompletion>;
 }
 
-export interface LlmClientOptions {
-	readonly baseUrl: URL;
-	readonly consumerKey: string;
+// Whose a model call is and why, as the Twake gateway counts it
+export interface Attribution {
+	// The typed identifier of the end user (`email:` and their address), or null for a call that no
+	// user started and that no user's usage holds: the gateway counts it as the deployment's own
+	readonly user: string | null;
+	// The feature that makes the call, `harness.` and its name, as the gateway's services list it
+	readonly serviceDetail: string;
+	// Whether a person's action started the call, or the harness did on its own
+	readonly initiator: 'user' | 'system';
+}
+
+// Where the calls of a model go, and how the gateway there knows the harness
+export type LlmRoute =
+	// APISIX's route to the AI gateway, as the harness always called it: its consumer key in the
+	// `apikey` header, and no word of who a call is for, which that route does not count
+	| { readonly kind: 'apisix'; readonly baseUrl: URL; readonly consumerKey: string }
+	// The Twake AI gateway, at its root: the key it gave the harness as a bearer token, and each call
+	// naming its user, its service detail and its initiator
+	| { readonly kind: 'ai-gateway'; readonly baseUrl: URL; readonly key: string };
+
+// A model of a gateway that is not yet anyone's. It makes no call: a call is made by a client, which
+// is told whose the calls are, so that none goes out with no one named. The model is shared by
+// everyone; the client of a turn, a brief or a sorting is made for that call alone.
+export interface LlmModel {
+	as(attribution: Attribution): LlmClient;
+}
+
+export interface LlmModelOptions {
+	readonly route: LlmRoute;
 	readonly model: string;
 	readonly maxTokens: number;
 	readonly timeoutMs: number;
@@ -146,53 +174,100 @@ export function splitReasoning(
 	return { content: visible, reasoning: parts.length === 0 ? null : parts.join('\n\n') };
 }
 
-export function makeLlmClient(options: LlmClientOptions): LlmClient {
+export function makeLlmModel(options: LlmModelOptions): LlmModel {
 	const fetchImpl = options.fetchImpl ?? fetch;
-	const endpoint = new URL('llm/v1/chat/completions', ensureTrailingSlash(options.baseUrl));
+	const wire = wireOf(options.route);
 	return {
-		model: options.model,
-		maxTokens: options.maxTokens,
-		async complete(messages, tools, callOptions) {
-			const body = requestOf(options, messages, tools, callOptions);
-			const started = performance.now();
-			const failed = failureOf(options.log, body.model, started);
-			let response: Response;
-			try {
-				response = await fetchImpl(endpoint, {
-					method: 'POST',
-					headers: { 'content-type': 'application/json', apikey: options.consumerKey },
-					body: JSON.stringify(body),
-					signal: AbortSignal.timeout(options.timeoutMs)
-				});
-			} catch (err: unknown) {
-				throw failed('model call failed', {
-					kind: kindOf(err, 'network'),
-					cause: err,
-					message: messageOf(err)
-				});
+		as: (attribution) => ({
+			model: options.model,
+			maxTokens: options.maxTokens,
+			async complete(messages, tools, callOptions) {
+				const named = wire.identify(attribution);
+				const body = { ...requestOf(options, messages, tools, callOptions), ...named.body };
+				const started = performance.now();
+				const failed = failureOf(options.log, body.model, started);
+				let response: Response;
+				try {
+					response = await fetchImpl(wire.endpoint, {
+						method: 'POST',
+						headers: named.headers,
+						body: JSON.stringify(body),
+						signal: AbortSignal.timeout(options.timeoutMs)
+					});
+				} catch (err: unknown) {
+					throw failed('model call failed', {
+						kind: kindOf(err, 'network'),
+						cause: err,
+						message: messageOf(err)
+					});
+				}
+				if (!response.ok) {
+					throw failed(`model answered HTTP ${response.status}`, {
+						kind: 'http',
+						status: response.status
+					});
+				}
+				// The call keeps its time limit until its answer is read, and a proxy in front of the model
+				// may answer a page that is not JSON: a model that failed in either way is no bug
+				let answer: unknown;
+				try {
+					answer = await response.json();
+				} catch (err: unknown) {
+					// A page that is not JSON is an answer that is none; a body cut short never came
+					throw failed('model answer could not be read', {
+						kind: err instanceof SyntaxError ? 'answer' : kindOf(err, 'network'),
+						cause: err,
+						message: messageOf(err)
+					});
+				}
+				const read = readCompletion(answer, Math.round(performance.now() - started));
+				if (typeof read === 'string') throw failed(read, { kind: 'answer' });
+				return read;
 			}
-			if (!response.ok) {
-				throw failed(`model answered HTTP ${response.status}`, {
-					kind: 'http',
-					status: response.status
-				});
-			}
-			// The call keeps its time limit until its answer is read, and a proxy in front of the model
-			// may answer a page that is not JSON: a model that failed in either way is no bug
-			let answer: unknown;
-			try {
-				answer = await response.json();
-			} catch (err: unknown) {
-				// A page that is not JSON is an answer that is none; a body cut short never came
-				throw failed('model answer could not be read', {
-					kind: err instanceof SyntaxError ? 'answer' : kindOf(err, 'network'),
-					cause: err,
-					message: messageOf(err)
-				});
-			}
-			const read = readCompletion(answer, Math.round(performance.now() - started));
-			if (typeof read === 'string') throw failed(read, { kind: 'answer' });
-			return read;
+		})
+	};
+}
+
+// The header by which a LiteLLM gateway reads who a call is for
+const CUSTOMER_ID_HEADER = 'x-litellm-customer-id';
+// What a header may carry of a user: visible ASCII, with no space and no control character
+const FIT_FOR_A_HEADER = /^[\x21-\x7e]+$/;
+
+// What a gateway is sent of a call besides what the model is asked: where to, how it knows the
+// harness, and who the call is for
+interface Wire {
+	readonly endpoint: URL;
+	readonly identify: (attribution: Attribution) => {
+		readonly headers: Record<string, string>;
+		// What the body adds to name the call
+		readonly body: { user?: string; metadata?: { service_detail: string; initiator: string } };
+	};
+}
+
+function wireOf(route: LlmRoute): Wire {
+	// The chat completions are under the path the gateway is served on
+	const root = ensureTrailingSlash(route.baseUrl);
+	if (route.kind === 'apisix') {
+		const headers = { 'content-type': 'application/json', apikey: route.consumerKey };
+		return {
+			endpoint: new URL('llm/v1/chat/completions', root),
+			identify: () => ({ headers, body: {} })
+		};
+	}
+	const headers = { 'content-type': 'application/json', authorization: `Bearer ${route.key}` };
+	return {
+		endpoint: new URL('v1/chat/completions', root),
+		// The gateway checks none of it, it trusts the key
+		identify: ({ user, serviceDetail, initiator }) => {
+			// The user a header can carry goes in it, and the one it cannot, in the body
+			const inHeader = user !== null && FIT_FOR_A_HEADER.test(user) ? user : null;
+			return {
+				headers: inHeader === null ? headers : { ...headers, [CUSTOMER_ID_HEADER]: inHeader },
+				body: {
+					...(user !== null && inHeader === null ? { user } : {}),
+					metadata: { service_detail: serviceDetail, initiator }
+				}
+			};
 		}
 	};
 }
@@ -200,7 +275,7 @@ export function makeLlmClient(options: LlmClientOptions): LlmClient {
 // What the gateway is asked: the call's own model and budget over the client's, the tools only
 // when there are some
 function requestOf(
-	options: LlmClientOptions,
+	options: LlmModelOptions,
 	messages: readonly LlmMessage[],
 	tools: readonly LlmToolDefinition[],
 	callOptions: LlmCallOptions | undefined
@@ -222,7 +297,7 @@ function requestOf(
 // the callers that go on without a model that failed catch, so that they fail on a bug alone.
 // Logged once for every caller, with how long the call took.
 function failureOf(
-	log: LlmClientOptions['log'],
+	log: LlmModelOptions['log'],
 	model: unknown,
 	started: number
 ): (what: string, failure: Omit<LlmFailure, 'durationMs'> & { message?: string }) => LlmError {

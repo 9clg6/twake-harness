@@ -82,7 +82,7 @@ import type { DomainDescriptions } from '../contracts/domains.js';
 import { withPrincipal, type Db, type Tx } from '../db/client.js';
 import { getMessages, type Locale, type Messages } from '../i18n/messages.js';
 import { eraseActivityNames, listUntoldActivities } from '../journal/repository.js';
-import { LlmError, type LlmClient, type LlmMessage } from '../llm/client.js';
+import { LlmError, type Attribution, type LlmMessage, type LlmModel } from '../llm/client.js';
 import { fenced } from '../llm/data.js';
 import { escapeHtml, renderQuotedMarkdown } from '../matrix/format.js';
 import type { Principal } from '../principals/principal.js';
@@ -112,7 +112,14 @@ import {
 import { listenerName } from '../suggestions/listener.js';
 import { eraseHeldActivities } from '../wakeups/held.js';
 import { takeBriefWakeup } from '../wakeups/wake.js';
-import { spentForTheDay, type Admission, type Refusal, type SpentReason } from './admission.js';
+import {
+	spentForTheDay,
+	type Admission,
+	type Refusal,
+	type SpendingOrigin,
+	type SpentReason
+} from './admission.js';
+import { callerOf } from './attribution.js';
 import { LIST_CALENDAR_EVENTS } from './calendar.js';
 import { withoutAnyCallMarkup } from './call-markup.js';
 import {
@@ -381,7 +388,7 @@ export type BriefResult =
 export interface BriefRunnerDeps {
 	readonly config: Config;
 	readonly db: Db;
-	readonly llm: LlmClient;
+	readonly llm: LlmModel;
 	readonly tools: ToolRegistry;
 	readonly admission: Admission;
 	readonly gate: TurnGate;
@@ -1197,12 +1204,13 @@ export function makeBriefRunner(deps: BriefRunnerDeps): BriefRunner {
 	// The brief as the model writes it from its reads, in one call with no tool and no history, and
 	// the tokens it took: no text when the model failed or wrote nothing. As in a turn, the model
 	// reads each date it is handed written in words beside it, in its owner's zone and language,
-	// and the day of each date it writes is named from the date.
+	// and the day of each date it writes is named from the date. The call says whose it is and why.
 	async function written(
 		system: string,
 		told: string,
 		log: FastifyBaseLogger,
-		owner: { readonly date: string; readonly timeZone: TimeZone; readonly locale: Locale }
+		owner: { readonly date: string; readonly timeZone: TimeZone; readonly locale: Locale },
+		caller: Attribution
 	): Promise<{ readonly text: string | null; readonly tokens: number }> {
 		const prompt: LlmMessage[] = withDatesInWords(
 			[
@@ -1213,7 +1221,7 @@ export function makeBriefRunner(deps: BriefRunnerDeps): BriefRunner {
 			owner.locale
 		);
 		try {
-			const completion = await llm.complete(prompt, []);
+			const completion = await llm.as(caller).complete(prompt, []);
 			// With how long the model took: a brief's call is the one no turn logs
 			log.info(
 				{
@@ -1366,9 +1374,19 @@ export function makeBriefRunner(deps: BriefRunnerDeps): BriefRunner {
 			history: [],
 			nudgeInterval: 0
 		});
+		// What the brief spends: the owner's day, as their words do, for the one they asked for in
+		// their turn, and for any other the share of it their assistant spends on its own. Its model
+		// call names the same, so that the gateway counts what the day's usage does.
+		const spending: SpendingOrigin = writing.inTurn ? 'owner' : 'brief';
 		const model =
 			refusedFor === null
-				? await written(system, told, log, { date, timeZone, locale })
+				? await written(
+						system,
+						told,
+						log,
+						{ date, timeZone, locale },
+						callerOf(principal.id, spending, log)
+					)
 				: { text: null, tokens: 0 };
 		// The model's brief repeats titles people wrote, unasked, every morning: its Markdown renders
 		// with nothing that acts, as the harness quotes the model in its requests, never their HTML or
@@ -1426,11 +1444,7 @@ export function makeBriefRunner(deps: BriefRunnerDeps): BriefRunner {
 				'brief offered a source'
 			);
 		}
-		// The brief the owner asked for in their turn spends their day as their words do, any other the
-		// share of it their assistant spends on its own
-		if (model.tokens > 0) {
-			await admission.recordUsage(principal.id, model.tokens, writing.inTurn ? 'owner' : 'brief');
-		}
+		if (model.tokens > 0) await admission.recordUsage(principal.id, model.tokens, spending);
 		log.info(
 			{
 				by: model.text === null ? 'template' : 'model',

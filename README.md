@@ -166,7 +166,7 @@ One image runs in three roles, one per deployment, chosen by `HARNESS_ROLE`:
 | `matrix` | The Matrix application service: the creator, the assistants, the channel listener and the organization agent, and their encryption.           |
 | `worker` | Listens to RabbitMQ, schedules the briefs, reminds the owners of their permission, runs the daily curation of memories and the hourly purges. |
 
-The roles hand work to each other through a `jobs` table in PostgreSQL. The harness reaches the outside world only through APISIX, but for its database and, from the worker role alone, RabbitMQ:
+The roles hand work to each other through a `jobs` table in PostgreSQL. The harness reaches the outside world only through APISIX, but for its database, the Twake AI gateway once `LLM_GATEWAY_URL` is set, and, from the worker role alone, RabbitMQ:
 
 ```mermaid
 flowchart LR
@@ -181,6 +181,9 @@ flowchart LR
     matrix <--> db
     worker <--> db
     apisix --> model["Model"]
+    api -.->|"LLM_GATEWAY_URL"| gateway["Twake AI gateway"]
+    matrix -.-> gateway
+    gateway --> model
     apisix --> contracts["Contracts"] --> apps["Twake applications"]
     apisix --> broker["Token broker"]
     apisix --> openbao["OpenBao"]
@@ -188,6 +191,7 @@ flowchart LR
 
 - **Synapse** pushes to the matrix role, an application service, through APISIX, and the role calls Synapse back through the `matrix` route. `npm run matrix:registration` prints the registration Synapse loads; the harness needs MSC3202 (device masquerading) and MSC2409 (to-device events pushed with the transactions) enabled there.
 - **APISIX** carries the model, an OpenAI-style chat completions API on the `llm` route, the contracts and their OpenAPI document, OpenBao on the `openbao` route, where the assistants' keys may be escrowed, and the token broker's `delegation` route.
+- **The Twake AI gateway** takes the model calls in place of the `llm` route once `LLM_GATEWAY_URL` is set, and is told for each call whose it is and why, for the AI quotas (see [docs/architecture.md](docs/architecture.md#model-calls)).
 - **PostgreSQL** is reached as a plain role, never a superuser: row-level security keeps each owner's rows to them. Migrations run at start, under an advisory lock.
 - **RabbitMQ** brings the applications' events on the `activity` exchange, and Calendar's invitations on its own fanout, to the worker role.
 - **Access tokens** are checked against the JWKS of the platform's OIDC provider.

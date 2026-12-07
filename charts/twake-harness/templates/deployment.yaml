@@ -84,6 +84,11 @@ spec:
             - name: CONTRACTS_OPENAPI_PATH
               value: {{ . | quote }}
             {{- end }}
+            {{- /* Unset, the model calls go to the llm route of APISIX; its key is LLM_GATEWAY_KEY of the Secret */}}
+            {{- with .Values.config.llmGatewayUrl }}
+            - name: LLM_GATEWAY_URL
+              value: {{ . | quote }}
+            {{- end }}
             - name: LLM_MODEL
               value: {{ .Values.config.llmModel | quote }}
             {{- with .Values.config.llmCheckModel }}

@@ -79,7 +79,7 @@ import { messageOf, textOf, type ReadMessage, type RoomEvent } from './messages.
 import { receiptsOf } from './receipts.js';
 import { makeAppserviceStorage } from './storage.js';
 import type { ReadingAssistant, Subscriber } from './subscribers.js';
-import { makeDecisionClient } from '../suggestions/sort.js';
+import { makeDecisionModel } from '../suggestions/sort.js';
 import { makeSuggestionIntake } from '../suggestions/intake.js';
 import { listenerUserId, makeChannelListener } from '../suggestions/listener.js';
 
@@ -550,7 +550,7 @@ export async function startMatrixRole(options: MatrixRoleOptions): Promise<Matri
 		log,
 		...(config.llm.decisionModel.length === 0
 			? {}
-			: { llm: makeDecisionClient(config.apisix, config.llm.decisionModel) }),
+			: { llm: makeDecisionModel(config.llm.route, config.llm.decisionModel) }),
 		now: () => clock.now().getTime()
 	});
 

@@ -1,6 +1,6 @@
 # Twake Space assistants
 
-Each user of a Twake Workplace platform has a personal assistant that acts for them in the Twake applications. This glossary names the people, assistants and conversations involved, how an assistant hears of what happens for its owner in the Twake applications, and how an assistant arranges a meeting from a conversation it listens to.
+Each user of a Twake Workplace platform has a personal assistant that acts for them in the Twake applications. This glossary names the people, assistants and conversations involved, how an assistant hears of what happens for its owner in the Twake applications, how an assistant arranges a meeting from a conversation it listens to, and what its model calls tell the AI gateway.
 
 ## People and assistants
 
@@ -109,3 +109,13 @@ _Avoid_: offer, option
 **Personal calendar**:
 A calendar its owner owns, as opposed to one shared with them or a resource's.
 _Avoid_: agenda
+
+## Model calls
+
+**Attribution**:
+What a model call tells the Twake AI gateway of itself, so that it counts the call against its owner: the owner's address as a typed identifier, `email:` and the address, the feature that makes the call, and its call initiator. A call whose principal is no address, as the organization agent's, names no one and counts as the deployment's own.
+_Avoid_: tag, label, tracking
+
+**Call initiator**:
+Who started a model call: the owner, when their own words did, and the system when an activity, a brief, a suggestion or the sorting of a channel's messages did. The `initiator` of the quota contracts.
+_Avoid_: trigger, origin (in code, what admission counts a turn by), organizer (who proposes a meeting)

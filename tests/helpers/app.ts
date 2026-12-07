@@ -78,6 +78,9 @@ export interface StartOptions {
 	readonly env?: Record<string, string>;
 	// The present the agent reads, set by the test instead of the system clock
 	readonly clock?: Clock;
+	// Send the model calls to a Twake gateway, served by the fake at its own route with its own key,
+	// instead of APISIX's llm route
+	readonly gateway?: boolean;
 }
 
 export async function startTestHarness(options: StartOptions = {}): Promise<TestHarness> {
@@ -97,6 +100,9 @@ export async function startTestHarness(options: StartOptions = {}): Promise<Test
 		LOG_LEVEL: 'info',
 		// Quiet hours only where a test sets them: the others run at any hour of the system clock
 		QUIET_HOURS_DEFAULT: 'none',
+		...(options.gateway === true
+			? { LLM_GATEWAY_URL: apisix.baseUrl, LLM_GATEWAY_KEY: apisix.gatewayKey }
+			: {}),
 		...(options.env ?? {})
 	});
 	const db = makeDb(config.databaseUrl);
