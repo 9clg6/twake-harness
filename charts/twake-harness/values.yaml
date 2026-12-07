@@ -41,7 +41,8 @@ config:
   # such as twakespace for Twake Space's buttons: on the approve and refuse routes of the pending
   # calls, and on no other route; empty for none
   authAnswerAudiences: ''
-  # The APISIX address the harness calls for everything: llm, matrix, openbao, contracts, audit
+  # The APISIX address the harness calls for everything: llm (unless llmGatewayUrl is set), matrix,
+  # openbao, contracts, audit
   apisixBaseUrl: ''
   # Where the contracts sit under that address: the prefix of their calls and the path of their
   # curated OpenAPI; empty means the harness defaults, no prefix and contracts/openapi.json.

@@ -113,9 +113,9 @@ _Avoid_: agenda
 ## Model calls
 
 **Attribution**:
-What a model call tells the Twake AI gateway of itself, so that it counts the call against its owner: the owner's address as a typed identifier, `email:` and the address, the feature that makes the call, and its initiator. A call whose owner has no address, as the organization agent's, names no one and counts as the deployment's own.
+What a model call tells the Twake AI gateway of itself, so that it counts the call against its owner: the owner's address as a typed identifier, `email:` and the address, the feature that makes the call, and its call initiator. A call whose principal is no address, as the organization agent's, names no one and counts as the deployment's own.
 _Avoid_: tag, label, tracking
 
-**Initiator**:
-Who started a model call: the owner, when their own words did, and the system when an activity, a brief, a suggestion or the sorting of a channel's messages did.
-_Avoid_: trigger, origin (in code, what admission counts a turn by)
+**Call initiator**:
+Who started a model call: the owner, when their own words did, and the system when an activity, a brief, a suggestion or the sorting of a channel's messages did. The `initiator` of the quota contracts.
+_Avoid_: trigger, origin (in code, what admission counts a turn by), organizer (who proposes a meeting)

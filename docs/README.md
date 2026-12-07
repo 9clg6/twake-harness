@@ -2,7 +2,7 @@
 
 The [README](../README.md) says what the harness does for an owner and their assistant. These pages are the reference for whoever runs it or changes it: what each part does, setting by setting. A section often sends the reader to another by its name, such as "(see Consent)": the list below says which page holds each one.
 
-- [Architecture](architecture.md): the service as a whole, [Roles](architecture.md#roles), [Behind the gateway](architecture.md#behind-the-gateway), [Jobs between roles](architecture.md#jobs-between-roles), [Admission](architecture.md#admission), [Identity](architecture.md#identity) and [Contracts as tools](architecture.md#contracts-as-tools).
+- [Architecture](architecture.md): the service as a whole, [Roles](architecture.md#roles), [Behind the gateway](architecture.md#behind-the-gateway), [Jobs between roles](architecture.md#jobs-between-roles), [Admission](architecture.md#admission), [Model calls](architecture.md#model-calls), [Identity](architecture.md#identity) and [Contracts as tools](architecture.md#contracts-as-tools).
 - [Configuration](configuration.md): every environment variable, its default, and the migrations.
 - [Assistants](assistants.md): [While a turn works](assistants.md#while-a-turn-works), [Organization agent](assistants.md#organization-agent), [Skills](assistants.md#skills), [Session search](assistants.md#session-search), [Language](assistants.md#language) and [Time zone](assistants.md#time-zone).
 - [Encryption](encryption.md): [Encryption](encryption.md#encryption), [The owner's sessions](encryption.md#the-owners-sessions) and [Key escrow](encryption.md#key-escrow).

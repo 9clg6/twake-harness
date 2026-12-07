@@ -181,6 +181,9 @@ flowchart LR
     matrix <--> db
     worker <--> db
     apisix --> model["Model"]
+    api -.->|"LLM_GATEWAY_URL"| gateway["Twake AI gateway"]
+    matrix -.-> gateway
+    gateway --> model
     apisix --> contracts["Contracts"] --> apps["Twake applications"]
     apisix --> broker["Token broker"]
     apisix --> openbao["OpenBao"]
