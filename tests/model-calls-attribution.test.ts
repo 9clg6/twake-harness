@@ -57,6 +57,8 @@ const CATALOG = {
 
 const OWNER_ASKS = 'Où en est la tâche WEB-12 ?';
 const ASK_FOR_THE_BRIEF = 'Fais-moi mon brief';
+// What an activity tells the assistant, which makes it prepare a write that waits for its owner
+const EVENT_TO_CLOSE = '[event] La tâche WEB-12 est terminée, il faut la fermer.';
 const WRITTEN = 'Voici ton brief : rien à signaler.';
 // What Twake Chat sends the assistant when its owner asks it about a message of a channel
 const ASKED_ABOUT_A_MESSAGE =
@@ -78,6 +80,8 @@ function model(request: ChatRequest): ScriptedReply {
 		if (told === OWNER_ASKS)
 			return { toolCalls: [call('task_1', 'read_task', { task_key: 'WEB-12' })] };
 		if (told === ASK_FOR_THE_BRIEF) return { toolCalls: [call('brief_1', 'brief_now')] };
+		if (told === EVENT_TO_CLOSE)
+			return { toolCalls: [call('close_1', 'close_task', { task_key: 'WEB-12' })] };
 	}
 	return { content: `Heard: ${told}` };
 }
@@ -270,20 +274,105 @@ describe('what a model call of the harness tells a Twake gateway', () => {
 			});
 		});
 	});
+
+	describe('a turn the owner’s yes resumes', () => {
+		it('names the owner, a turn and the person, whatever turn froze the call', async () => {
+			// A turn an activity woke prepares a write, which waits for its owner: its calls are the wake-up's
+			const woken = await h.app.agent.runOwnerTurn({
+				principal: { id: ALICE },
+				target: { kind: 'new' },
+				message: EVENT_TO_CLOSE,
+				log: h.app.log,
+				origin: 'event',
+				event: { id: 'task-done-1', type: 'com.twake.tasks.task.assigned.v1' }
+			});
+			if (woken.kind !== 'ok' || woken.pendingCallId === undefined) {
+				throw new Error(`no call waits for its owner: ${JSON.stringify(woken)}`);
+			}
+			expectEveryCall({
+				user: `email:${ALICE}`,
+				serviceDetail: 'harness.wakeup',
+				initiator: 'system'
+			});
+			const before = received().length;
+
+			// Their yes resumes it: what the resumed turn asks of the model is the owner's words
+			const yes = await h.app.inject({
+				method: 'POST',
+				url: `/v1/pending-calls/${woken.pendingCallId}/approve`,
+				headers: { authorization: `Bearer ${await h.issuer.mint({ sub: ALICE })}` },
+				payload: {}
+			});
+			expect(yes.statusCode).toBe(200);
+			const resumed = received().slice(before);
+			expect(resumed.length).toBeGreaterThanOrEqual(1);
+			expect(resumed.map(namedBy)).toEqual(resumed.map(() => ALICE_TURN));
+			expect(resumed.map((c) => c.via)).toEqual(resumed.map(() => 'ai-gateway'));
+		});
+	});
+
+	describe('a brief resumed after its question', () => {
+		it('names the owner, a brief and the system, on the call that writes it', async () => {
+			// Bob never allowed what a brief reads: their first brief asks, in place of itself
+			await seenEveryDay(h.db, BOB);
+			const roomId = '!assistant-room-bob:test.local';
+			const asked = await h.app.agent.runBrief({
+				principal: { id: BOB },
+				roomId,
+				told: '[brief] Voici ta journée.',
+				date: '2026-11-02',
+				log: h.app.log,
+				correlationId: 'brief-bob',
+				assistantName: 'Lucie'
+			});
+			if (asked.kind !== 'question') {
+				throw new Error(`no question was asked: ${JSON.stringify(asked)}`);
+			}
+			expect(received()).toHaveLength(0);
+
+			// Their yes allows the reads and sends the brief, which the model writes
+			const sent = await h.app.agent.resumeBrief({
+				principal: { id: BOB },
+				roomId,
+				pendingCallId: asked.pendingCallId,
+				through: 'api',
+				log: h.app.log,
+				assistantName: 'Lucie'
+			});
+			expect(sent).toMatchObject({ kind: 'ok', text: expect.stringContaining(WRITTEN) });
+			expectEveryCall({
+				user: `email:${BOB}`,
+				serviceDetail: 'harness.brief',
+				initiator: 'system'
+			});
+		});
+	});
 });
 
 // The organization agent, the harness's own account for the questions of a whole organization,
-// answers members: its calls are no person's usage
-describe('the model calls of the organization agent', () => {
+// answers members: its calls are no person's usage. A person whose token subject is no address has
+// calls that name no one either, which the log says, since no quota would ever refuse them.
+describe('the model calls of a principal that is no email address', () => {
 	let h: TestHarness;
+	const NO_USER = 'model call names no user: the principal is no email address';
+	const warnings = (): Record<string, unknown>[] =>
+		h.logLines().filter((line) => line['msg'] === NO_USER);
+	const namedNoOne = {
+		user: null,
+		serviceDetail: 'harness.turn',
+		initiator: 'user'
+	};
 	beforeAll(async () => {
 		h = await startTestHarness({ gateway: true });
 	});
 	afterAll(async () => {
 		await h.close();
 	});
+	beforeEach(() => {
+		h.apisix.llm.calls.length = 0;
+	});
 
-	it('name no user, and are the deployment usage of a turn all the same', async () => {
+	it('name no user, in the organization agent’s turns, which the log leaves alone', async () => {
 		const result = await h.app.agent.runOwnerTurn({
 			principal: { id: 'org' },
 			target: { kind: 'new' },
@@ -292,13 +381,22 @@ describe('the model calls of the organization agent', () => {
 		});
 		expect(result.kind).toBe('ok');
 		expect(h.apisix.llm.calls.length).toBeGreaterThan(0);
-		expect(h.apisix.llm.calls.map((c) => namedBy(c))).toEqual(
-			h.apisix.llm.calls.map(() => ({
-				user: null,
-				serviceDetail: 'harness.turn',
-				initiator: 'user'
-			}))
-		);
+		expect(h.apisix.llm.calls.map(namedBy)).toEqual(h.apisix.llm.calls.map(() => namedNoOne));
+		expect(warnings()).toEqual([]);
+	});
+
+	it('name no user, in the turns of a person whose token subject is no address, which the log warns of', async () => {
+		const subject = 'f47ac10b-58cc-4372-a567-0e02b2c3d479';
+		const result = await h.app.agent.runOwnerTurn({
+			principal: { id: subject },
+			target: { kind: 'new' },
+			message: 'Bonjour',
+			log: h.app.log
+		});
+		expect(result.kind).toBe('ok');
+		expect(h.apisix.llm.calls.length).toBeGreaterThan(0);
+		expect(h.apisix.llm.calls.map(namedBy)).toEqual(h.apisix.llm.calls.map(() => namedNoOne));
+		expect(warnings().map((line) => line['principal'])).toEqual([subject]);
 	});
 });
 
