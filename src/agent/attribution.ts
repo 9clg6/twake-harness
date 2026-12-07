@@ -10,7 +10,7 @@ export type CallOrigin = SpendingOrigin | 'room-sort';
 // composition of a brief, and the sorting of a channel's messages. The initiator is the person's
 // where the owner's own words started the call, the system's otherwise. Every origin has its row,
 // which the compiler checks: a new kind of turn cannot go out with no name.
-const NAMES = {
+const NAMES_OF_ORIGIN = {
 	owner: { serviceDetail: 'harness.turn', initiator: 'user' },
 	event: { serviceDetail: 'harness.wakeup', initiator: 'system' },
 	suggestion: { serviceDetail: 'harness.suggestion', initiator: 'system' },
@@ -35,5 +35,5 @@ export function emailIdentifier(principal: string): string | null {
 // say to the gateway, and what the admission of each, which asks the quota service first, will say
 // as well.
 export function attributionOf(principal: string, origin: CallOrigin): Attribution {
-	return { user: emailIdentifier(principal), ...NAMES[origin] };
+	return { user: emailIdentifier(principal), ...NAMES_OF_ORIGIN[origin] };
 }

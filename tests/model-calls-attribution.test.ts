@@ -105,7 +105,7 @@ describe('what a model call of the harness tells a Twake gateway', () => {
 		const calls = received();
 		expect(calls.length).toBeGreaterThan(0);
 		expect(calls.map(namedBy)).toEqual(calls.map(() => expected));
-		expect(calls.map((c) => c.via)).toEqual(calls.map(() => 'gateway'));
+		expect(calls.map((c) => c.via)).toEqual(calls.map(() => 'ai-gateway'));
 		expect(calls.map((c) => c.apiKey)).toEqual(calls.map(() => null));
 	}
 
@@ -349,7 +349,7 @@ describe('the sorting of the messages of a channel', () => {
 		initiator: 'system'
 	});
 
-	it('names the owner of a conversation they listen to, and the sorting as the system its own', async () => {
+	it('names the owner of a conversation they listen to, and the system as the initiator of the sorting', async () => {
 		const suggestions = intake();
 		await suggestions.onMessage(
 			room,

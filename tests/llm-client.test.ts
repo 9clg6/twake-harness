@@ -24,7 +24,7 @@ const APISIX: LlmRoute = {
 };
 // A Twake gateway, which counts each call for the person it names
 const GATEWAY: LlmRoute = {
-	kind: 'gateway',
+	kind: 'ai-gateway',
 	baseUrl: new URL('http://twake-gateway.test/'),
 	key: 'gateway-key'
 };
@@ -260,7 +260,7 @@ describe('a call to a Twake gateway', () => {
 	it('keeps the path the gateway is served under, whether its address ends with a slash or not', async () => {
 		for (const base of ['http://twake-gateway.test/ai', 'http://twake-gateway.test/ai/']) {
 			const { fetchImpl, received } = recording();
-			const route: LlmRoute = { kind: 'gateway', baseUrl: new URL(base), key: 'gateway-key' };
+			const route: LlmRoute = { kind: 'ai-gateway', baseUrl: new URL(base), key: 'gateway-key' };
 			await ask(clientOf(fetchImpl, 1_000, route));
 			expect(received[0]?.url).toBe('http://twake-gateway.test/ai/v1/chat/completions');
 		}
@@ -278,7 +278,7 @@ describe('a call to a Twake gateway', () => {
 		expect(received[0]?.body['user']).toBeUndefined();
 	});
 
-	it('says that a call nobody started is the system its own', async () => {
+	it('names the system as the initiator of a call that no person started', async () => {
 		const { fetchImpl, received } = recording();
 		const sorting: Attribution = {
 			user: 'email:alice@example.org',
@@ -315,7 +315,7 @@ describe('a call to a Twake gateway', () => {
 		});
 	});
 
-	it('names no user for a call that no user started: the gateway counts it as the deployment its own', async () => {
+	it('names no user for a call that is no one’s: the gateway counts it as the deployment’s own usage', async () => {
 		const { fetchImpl, received } = recording();
 		await ask(clientOf(fetchImpl, 1_000, GATEWAY, { ...ALICE_TURN, user: null }));
 		expect(received[0]?.headers['x-litellm-customer-id']).toBeUndefined();

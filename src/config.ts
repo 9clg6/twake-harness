@@ -410,20 +410,12 @@ function calendarSource(values: {
 // its address and its key, which go together. The address is the gateway's root, to which the
 // harness adds /v1/chat/completions: one that already holds that route stops the start, instead of
 // failing every call.
-function llmRouteOf(values: {
-	APISIX_BASE_URL: string;
-	APISIX_CONSUMER_KEY: string;
-	LLM_GATEWAY_URL: string;
-	LLM_GATEWAY_KEY: string;
-}): LlmRoute {
+function llmRouteOf(
+	values: { LLM_GATEWAY_URL: string; LLM_GATEWAY_KEY: string },
+	apisix: Config['apisix']
+): LlmRoute {
 	const { LLM_GATEWAY_URL: address, LLM_GATEWAY_KEY: key } = values;
-	if (address === '' && key === '') {
-		return {
-			kind: 'apisix',
-			baseUrl: new URL(values.APISIX_BASE_URL),
-			consumerKey: values.APISIX_CONSUMER_KEY
-		};
-	}
+	if (address === '' && key === '') return { kind: 'apisix', ...apisix };
 	if (address === '' || key === '') {
 		throw new Error(
 			'invalid configuration: LLM_GATEWAY_URL and LLM_GATEWAY_KEY go together: set both, or neither'
@@ -439,7 +431,7 @@ function llmRouteOf(values: {
 			'invalid configuration: LLM_GATEWAY_URL is the root of the gateway: leave out /v1 and what follows it, the harness adds /v1/chat/completions'
 		);
 	}
-	return { kind: 'gateway', baseUrl, key };
+	return { kind: 'ai-gateway', baseUrl, key };
 }
 
 export function loadConfig(env: Env): Config {
@@ -477,7 +469,11 @@ export function loadConfig(env: Env): Config {
 			`invalid configuration: ORG_AGENT_LOCALPART must start with ${values.MATRIX_ASSISTANT_PREFIX}`
 		);
 	}
-	const route = llmRouteOf(values);
+	const apisix = {
+		baseUrl: new URL(values.APISIX_BASE_URL),
+		consumerKey: values.APISIX_CONSUMER_KEY
+	};
+	const route = llmRouteOf(values, apisix);
 	// The link goes to owners in the harness's own words, so a mistake in it stops the start
 	if (values.BROKER_CONSENT_URL !== '' && !isHttpsUrl(values.BROKER_CONSENT_URL)) {
 		throw new Error(
@@ -539,10 +535,7 @@ export function loadConfig(env: Env): Config {
 			audience: values.AUTH_AUDIENCE,
 			answerAudiences: listOf(values.AUTH_ANSWER_AUDIENCES)
 		},
-		apisix: {
-			baseUrl: new URL(values.APISIX_BASE_URL),
-			consumerKey: values.APISIX_CONSUMER_KEY
-		},
+		apisix,
 		llm: {
 			route,
 			model: values.LLM_MODEL,

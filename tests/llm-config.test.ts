@@ -45,7 +45,7 @@ describe('where the model calls go', () => {
 			LLM_GATEWAY_KEY: 'gateway-key'
 		});
 		expect(config.llm.route).toEqual({
-			kind: 'gateway',
+			kind: 'ai-gateway',
 			baseUrl: new URL('http://litellm.ai.svc:4000'),
 			key: 'gateway-key'
 		});

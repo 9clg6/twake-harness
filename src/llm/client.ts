@@ -47,8 +47,8 @@ export interface LlmCallOptions {
 	readonly model?: string;
 }
 
-// A model as one caller uses it, made by `LlmModel.as`: every call it makes names that caller to
-// the gateway
+// A model as one caller uses it, made by `LlmModel.as`: a Twake gateway is told by each call it
+// makes whose it is and why
 export interface LlmClient {
 	readonly model: string;
 	// The token budget of a call that does not set its own
@@ -74,19 +74,16 @@ export interface Attribution {
 // Where the calls of a model go, and how the gateway there knows the harness
 export type LlmRoute =
 	// APISIX's route to the AI gateway, as the harness always called it: its consumer key in the
-	// `apikey` header, and no word of who a call is for, which that gateway does not count
+	// `apikey` header, and no word of who a call is for, which that route does not count
 	| { readonly kind: 'apisix'; readonly baseUrl: URL; readonly consumerKey: string }
-	// A Twake gateway, at its root: the key it gave the harness as a bearer token, and each call
+	// The Twake AI gateway, at its root: the key it gave the harness as a bearer token, and each call
 	// naming its user, its service detail and its initiator
-	| { readonly kind: 'gateway'; readonly baseUrl: URL; readonly key: string };
+	| { readonly kind: 'ai-gateway'; readonly baseUrl: URL; readonly key: string };
 
 // A model of a gateway that is not yet anyone's. It makes no call: a call is made by a client, which
 // is told whose the calls are, so that none goes out with no one named. The model is shared by
 // everyone; the client of a turn, a brief or a sorting is made for that call alone.
 export interface LlmModel {
-	readonly model: string;
-	// The token budget of a call that does not set its own
-	readonly maxTokens: number;
 	as(attribution: Attribution): LlmClient;
 }
 
@@ -179,22 +176,21 @@ export function splitReasoning(
 
 export function makeLlmModel(options: LlmModelOptions): LlmModel {
 	const fetchImpl = options.fetchImpl ?? fetch;
-	const endpoint = endpointOf(options.route);
+	const wire = wireOf(options.route);
 	return {
-		model: options.model,
-		maxTokens: options.maxTokens,
 		as: (attribution) => ({
 			model: options.model,
 			maxTokens: options.maxTokens,
 			async complete(messages, tools, callOptions) {
-				const body = requestOf(options, messages, tools, callOptions, attribution);
+				const named = wire.identify(attribution);
+				const body = { ...requestOf(options, messages, tools, callOptions), ...named.body };
 				const started = performance.now();
 				const failed = failureOf(options.log, body.model, started);
 				let response: Response;
 				try {
-					response = await fetchImpl(endpoint, {
+					response = await fetchImpl(wire.endpoint, {
 						method: 'POST',
-						headers: headersOf(options.route, attribution),
+						headers: named.headers,
 						body: JSON.stringify(body),
 						signal: AbortSignal.timeout(options.timeoutMs)
 					});
@@ -232,66 +228,68 @@ export function makeLlmModel(options: LlmModelOptions): LlmModel {
 	};
 }
 
-// The route of the chat completions of a gateway, from its address, under the path it is served on
-function endpointOf(route: LlmRoute): URL {
-	const root = ensureTrailingSlash(route.baseUrl);
-	return new URL(route.kind === 'apisix' ? 'llm/v1/chat/completions' : 'v1/chat/completions', root);
-}
-
 // The header by which a LiteLLM gateway reads who a call is for
 const CUSTOMER_ID_HEADER = 'x-litellm-customer-id';
 // What a header may carry of a user: visible ASCII, with no space and no control character
 const FIT_FOR_A_HEADER = /^[\x21-\x7e]+$/;
 
-function headersOf(route: LlmRoute, attribution: Attribution): Record<string, string> {
-	if (route.kind === 'apisix') {
-		return { 'content-type': 'application/json', apikey: route.consumerKey };
-	}
-	const { user } = attribution;
-	return {
-		'content-type': 'application/json',
-		authorization: `Bearer ${route.key}`,
-		...(user !== null && FIT_FOR_A_HEADER.test(user) ? { [CUSTOMER_ID_HEADER]: user } : {})
+// What a gateway is sent of a call besides what the model is asked: where to, how it knows the
+// harness, and who the call is for
+interface Wire {
+	readonly endpoint: URL;
+	readonly identify: (attribution: Attribution) => {
+		readonly headers: Record<string, string>;
+		// What the body adds to name the call
+		readonly body: { user?: string; metadata?: { service_detail: string; initiator: string } };
 	};
 }
 
-// What the body of a call adds to name it, for a gateway that counts calls: the service detail and
-// the initiator, in its metadata, and the user itself when no header can carry it. The gateway
-// does not check any of it, it trusts the key; and APISIX is told nothing of it.
-function namingOf(
-	route: LlmRoute,
-	attribution: Attribution
-): { user?: string; metadata?: { service_detail: string; initiator: string } } {
-	if (route.kind === 'apisix') return {};
-	const { user } = attribution;
+function wireOf(route: LlmRoute): Wire {
+	// The chat completions are under the path the gateway is served on
+	const root = ensureTrailingSlash(route.baseUrl);
+	if (route.kind === 'apisix') {
+		const headers = { 'content-type': 'application/json', apikey: route.consumerKey };
+		return {
+			endpoint: new URL('llm/v1/chat/completions', root),
+			identify: () => ({ headers, body: {} })
+		};
+	}
+	const headers = { 'content-type': 'application/json', authorization: `Bearer ${route.key}` };
 	return {
-		...(user !== null && !FIT_FOR_A_HEADER.test(user) ? { user } : {}),
-		metadata: { service_detail: attribution.serviceDetail, initiator: attribution.initiator }
+		endpoint: new URL('v1/chat/completions', root),
+		// The gateway checks none of it, it trusts the key
+		identify: ({ user, serviceDetail, initiator }) => {
+			// The user a header can carry goes in it, and the one it cannot, in the body
+			const inHeader = user !== null && FIT_FOR_A_HEADER.test(user) ? user : null;
+			return {
+				headers: inHeader === null ? headers : { ...headers, [CUSTOMER_ID_HEADER]: inHeader },
+				body: {
+					...(user !== null && inHeader === null ? { user } : {}),
+					metadata: { service_detail: serviceDetail, initiator }
+				}
+			};
+		}
 	};
 }
 
 // What the gateway is asked: the call's own model and budget over the client's, the tools only
-// when there are some, and who the call is for
+// when there are some
 function requestOf(
 	options: LlmModelOptions,
 	messages: readonly LlmMessage[],
 	tools: readonly LlmToolDefinition[],
-	callOptions: LlmCallOptions | undefined,
-	attribution: Attribution
+	callOptions: LlmCallOptions | undefined
 ): {
 	model: string;
 	messages: readonly LlmMessage[];
 	max_tokens: number;
 	tools?: readonly LlmToolDefinition[];
-	user?: string;
-	metadata?: { service_detail: string; initiator: string };
 } {
 	return {
 		model: callOptions?.model ?? options.model,
 		messages,
 		max_tokens: callOptions?.maxTokens ?? options.maxTokens,
-		...(tools.length > 0 ? { tools } : {}),
-		...namingOf(options.route, attribution)
+		...(tools.length > 0 ? { tools } : {})
 	};
 }
 

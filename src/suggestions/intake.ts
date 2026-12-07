@@ -207,9 +207,11 @@ export function makeSuggestionIntake(deps: IntakeDeps): SuggestionIntake {
 			}
 			// One sorting serves the owners of a conversation, who are one or two: it is the usage of
 			// whoever wrote the message when they are among them, and of the first of them otherwise
-			const payer =
+			const sortedFor =
 				owners.find((owner) => owner.toLowerCase() === sender.toLowerCase()) ?? owners[0] ?? sender;
-			if (llm !== undefined && !(await arranges(llm, payer, quoted, message.text, roomId))) return;
+			if (llm !== undefined && !(await arranges(llm, sortedFor, quoted, message.text, roomId))) {
+				return;
+			}
 			let queued = 0;
 			for (const owner of owners) {
 				const payload: SuggestPayload = {

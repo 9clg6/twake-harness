@@ -57,7 +57,7 @@ export interface RecordedCall {
 	readonly apiKey: string | null;
 	readonly request: ChatRequest;
 	// The route the call came by: APISIX's llm route, or the Twake gateway's own
-	readonly via: 'apisix' | 'gateway';
+	readonly via: 'apisix' | 'ai-gateway';
 	// The headers it carried, by their lower-case names
 	readonly headers: Record<string, string>;
 }
@@ -939,7 +939,7 @@ export async function startFakeApisix(): Promise<FakeApisix> {
 				finishedAt: Date.now(),
 				apiKey,
 				request,
-				via: throughGateway ? 'gateway' : 'apisix',
+				via: throughGateway ? 'ai-gateway' : 'apisix',
 				headers: headersOf(req)
 			});
 			if (reply.failWith !== undefined) {
