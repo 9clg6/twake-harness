@@ -426,9 +426,21 @@ function llmRouteOf(
 	if (baseUrl === null || (baseUrl.protocol !== 'http:' && baseUrl.protocol !== 'https:')) {
 		throw new Error('invalid configuration: LLM_GATEWAY_URL is not an http or https URL');
 	}
-	if (/\/v1(\/chat\/completions)?\/?$/.test(baseUrl.pathname)) {
+	if (/\/(v1(\/chat\/completions)?|chat\/completions)\/?$/.test(baseUrl.pathname)) {
 		throw new Error(
 			'invalid configuration: LLM_GATEWAY_URL is the root of the gateway: leave out /v1 and what follows it, the harness adds /v1/chat/completions'
+		);
+	}
+	// The route is appended to the path and the key goes as a bearer token: a query or a fragment
+	// would send the calls to another path, and credentials make every call throw
+	if (
+		baseUrl.username !== '' ||
+		baseUrl.password !== '' ||
+		baseUrl.search !== '' ||
+		baseUrl.hash !== ''
+	) {
+		throw new Error(
+			'invalid configuration: LLM_GATEWAY_URL must hold no credentials, query or fragment: the key is LLM_GATEWAY_KEY'
 		);
 	}
 	return { kind: 'ai-gateway', baseUrl, key };

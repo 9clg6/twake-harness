@@ -67,10 +67,24 @@ describe('where the model calls go', () => {
 	it.each([
 		'http://litellm.ai.svc:4000/v1',
 		'http://litellm.ai.svc:4000/v1/',
-		'http://litellm.ai.svc:4000/ai/v1/chat/completions'
+		'http://litellm.ai.svc:4000/ai/v1/chat/completions',
+		'http://litellm.ai.svc:4000/chat/completions'
 	])('refuses, at startup, the address %s, which holds the route the harness adds', (url) => {
 		expect(() => loadConfig({ ...base, LLM_GATEWAY_URL: url, LLM_GATEWAY_KEY: 'k' })).toThrow(
 			/LLM_GATEWAY_URL is the root of the gateway/
+		);
+	});
+
+	// The harness appends its route to the path, and sends the key as a bearer token: a query or a
+	// fragment would make it call another path than the gateway's, and credentials make fetch throw
+	// on every call
+	it.each([
+		['credentials', 'http://user:secret@litellm.ai.svc:4000'],
+		['a query', 'http://litellm.ai.svc:4000/ai?team=a'],
+		['a fragment', 'http://litellm.ai.svc:4000/ai#top']
+	])('refuses, at startup, an address with %s, which every call would fail on', (_, url) => {
+		expect(() => loadConfig({ ...base, LLM_GATEWAY_URL: url, LLM_GATEWAY_KEY: 'k' })).toThrow(
+			/LLM_GATEWAY_URL must hold no credentials, query or fragment/
 		);
 	});
 
