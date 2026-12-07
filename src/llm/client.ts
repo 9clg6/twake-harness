@@ -58,9 +58,16 @@ export interface LlmClient {
 	): Promise<LlmCompletion>;
 }
 
+// Where the calls of a model go, and how the gateway there knows the harness
+export type LlmRoute =
+	// APISIX's route to the AI gateway, as the harness always called it: its consumer key in the
+	// `apikey` header
+	| { readonly kind: 'apisix'; readonly baseUrl: URL; readonly consumerKey: string }
+	// A Twake gateway, at its root: the key it gave the harness as a bearer token
+	| { readonly kind: 'gateway'; readonly baseUrl: URL; readonly key: string };
+
 export interface LlmClientOptions {
-	readonly baseUrl: URL;
-	readonly consumerKey: string;
+	readonly route: LlmRoute;
 	readonly model: string;
 	readonly maxTokens: number;
 	readonly timeoutMs: number;
@@ -148,7 +155,8 @@ export function splitReasoning(
 
 export function makeLlmClient(options: LlmClientOptions): LlmClient {
 	const fetchImpl = options.fetchImpl ?? fetch;
-	const endpoint = new URL('llm/v1/chat/completions', ensureTrailingSlash(options.baseUrl));
+	const endpoint = endpointOf(options.route);
+	const headers = headersOf(options.route);
 	return {
 		model: options.model,
 		maxTokens: options.maxTokens,
@@ -160,7 +168,7 @@ export function makeLlmClient(options: LlmClientOptions): LlmClient {
 			try {
 				response = await fetchImpl(endpoint, {
 					method: 'POST',
-					headers: { 'content-type': 'application/json', apikey: options.consumerKey },
+					headers,
 					body: JSON.stringify(body),
 					signal: AbortSignal.timeout(options.timeoutMs)
 				});
@@ -195,6 +203,19 @@ export function makeLlmClient(options: LlmClientOptions): LlmClient {
 			return read;
 		}
 	};
+}
+
+// The route of the chat completions of a gateway, from its address, under the path it is served on
+function endpointOf(route: LlmRoute): URL {
+	const root = ensureTrailingSlash(route.baseUrl);
+	return new URL(route.kind === 'apisix' ? 'llm/v1/chat/completions' : 'v1/chat/completions', root);
+}
+
+// How the gateway knows the harness: APISIX by its consumer key, a Twake gateway by its key
+function headersOf(route: LlmRoute): Record<string, string> {
+	return route.kind === 'apisix'
+		? { 'content-type': 'application/json', apikey: route.consumerKey }
+		: { 'content-type': 'application/json', authorization: `Bearer ${route.key}` };
 }
 
 // What the gateway is asked: the call's own model and budget over the client's, the tools only

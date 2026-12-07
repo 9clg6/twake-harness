@@ -392,14 +392,13 @@ export function makeAgentService(deps: AgentServiceDeps): AgentService {
 	const llm =
 		deps.llm ??
 		makeLlmClient({
-			baseUrl: config.apisix.baseUrl,
-			consumerKey: config.apisix.consumerKey,
+			route: config.llm.route,
 			model: config.llm.model,
 			maxTokens: config.llm.maxTokens,
 			timeoutMs: config.llm.timeoutMs,
 			log: deps.log
 		});
-	const decisionLlm = makeDecisionClient(config.apisix, config.llm.decisionModel);
+	const decisionLlm = makeDecisionClient(config.llm.route, config.llm.decisionModel);
 	const { consentMetrics } = deps;
 	const contracts = makeContractCatalog({ config, log: deps.log, consentMetrics });
 	// The sources the owner may have their assistant listen to, and the one a brief may offer after

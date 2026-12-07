@@ -2,6 +2,7 @@ import { z } from 'zod';
 
 import { findTimeZone, type TimeZone } from './agent/clock.js';
 import { LOCALES, type Locale } from './i18n/messages.js';
+import type { LlmRoute } from './llm/client.js';
 import { parseQuietHours, type QuietHours } from './quiet/hours.js';
 import { TASK_ASSIGNED_EVENT_TYPE } from './wakeups/event-types.js';
 import { HOUR_MS } from './wakeups/retention.js';
@@ -49,6 +50,9 @@ export interface Config {
 		readonly consumerKey: string;
 	};
 	readonly llm: {
+		// Where every model call goes: the llm route of APISIX, as it always did, or a Twake gateway
+		// that counts each call for the person it names, once the deployment sets its address and key
+		readonly route: LlmRoute;
 		readonly model: string;
 		// The model that checks an answer sentence by sentence: a fast one, since the owner waits
 		readonly checkModel: string;
@@ -219,6 +223,10 @@ const envSchema = z.object({
 	AUTH_ANSWER_AUDIENCES: z.string().default(''),
 	APISIX_BASE_URL: z.url(),
 	APISIX_CONSUMER_KEY: z.string().min(1),
+	// The Twake gateway the model calls go to instead of APISIX's llm route, and the key it gave
+	// the harness: both or neither
+	LLM_GATEWAY_URL: z.string().default(''),
+	LLM_GATEWAY_KEY: z.string().default(''),
 	LLM_MODEL: z.string().min(1).default('qwen3.8'),
 	// Reasoning models spend part of it deliberating before they write the answer
 	LLM_MAX_TOKENS: z.coerce.number().int().min(1).default(8192),
@@ -398,6 +406,42 @@ function calendarSource(values: {
 	return { amqpUrl: sourceAddress('CALENDAR', values.CALENDAR_AMQP_URL, values) };
 }
 
+// Where the model calls go: the llm route of APISIX, or the Twake gateway once the deployment gives
+// its address and its key, which go together. The address is the gateway's root, to which the
+// harness adds /v1/chat/completions: one that already holds that route stops the start, instead of
+// failing every call.
+function llmRouteOf(values: {
+	APISIX_BASE_URL: string;
+	APISIX_CONSUMER_KEY: string;
+	LLM_GATEWAY_URL: string;
+	LLM_GATEWAY_KEY: string;
+}): LlmRoute {
+	const { LLM_GATEWAY_URL: address, LLM_GATEWAY_KEY: key } = values;
+	if (address === '' && key === '') {
+		return {
+			kind: 'apisix',
+			baseUrl: new URL(values.APISIX_BASE_URL),
+			consumerKey: values.APISIX_CONSUMER_KEY
+		};
+	}
+	if (address === '' || key === '') {
+		throw new Error(
+			'invalid configuration: LLM_GATEWAY_URL and LLM_GATEWAY_KEY go together: set both, or neither'
+		);
+	}
+	// A host and a port without their scheme, such as litellm:4000, parse as a URL of another scheme
+	const baseUrl = URL.canParse(address) ? new URL(address) : null;
+	if (baseUrl === null || (baseUrl.protocol !== 'http:' && baseUrl.protocol !== 'https:')) {
+		throw new Error('invalid configuration: LLM_GATEWAY_URL is not an http or https URL');
+	}
+	if (/\/v1(\/chat\/completions)?\/?$/.test(baseUrl.pathname)) {
+		throw new Error(
+			'invalid configuration: LLM_GATEWAY_URL is the root of the gateway: leave out /v1 and what follows it, the harness adds /v1/chat/completions'
+		);
+	}
+	return { kind: 'gateway', baseUrl, key };
+}
+
 export function loadConfig(env: Env): Config {
 	const parsed = envSchema.safeParse(env);
 	if (!parsed.success) {
@@ -433,6 +477,7 @@ export function loadConfig(env: Env): Config {
 			`invalid configuration: ORG_AGENT_LOCALPART must start with ${values.MATRIX_ASSISTANT_PREFIX}`
 		);
 	}
+	const route = llmRouteOf(values);
 	// The link goes to owners in the harness's own words, so a mistake in it stops the start
 	if (values.BROKER_CONSENT_URL !== '' && !isHttpsUrl(values.BROKER_CONSENT_URL)) {
 		throw new Error(
@@ -499,6 +544,7 @@ export function loadConfig(env: Env): Config {
 			consumerKey: values.APISIX_CONSUMER_KEY
 		},
 		llm: {
+			route,
 			model: values.LLM_MODEL,
 			checkModel: values.LLM_CHECK_MODEL.length > 0 ? values.LLM_CHECK_MODEL : values.LLM_MODEL,
 			decisionModel: values.LLM_DECISION_MODEL,

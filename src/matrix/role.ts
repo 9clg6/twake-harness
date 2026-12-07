@@ -550,7 +550,7 @@ export async function startMatrixRole(options: MatrixRoleOptions): Promise<Matri
 		log,
 		...(config.llm.decisionModel.length === 0
 			? {}
-			: { llm: makeDecisionClient(config.apisix, config.llm.decisionModel) }),
+			: { llm: makeDecisionClient(config.llm.route, config.llm.decisionModel) }),
 		now: () => clock.now().getTime()
 	});
 

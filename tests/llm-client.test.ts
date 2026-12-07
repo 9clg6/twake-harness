@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 
-import { LlmError, makeLlmClient, type LlmClient } from '../src/llm/client.js';
+import { LlmError, makeLlmClient, type LlmClient, type LlmRoute } from '../src/llm/client.js';
 
 // What the client logged of the calls that failed
 const logged: Record<string, unknown>[] = [];
@@ -10,11 +10,23 @@ const log = {
 	}
 };
 
+// How the harness has always reached its model: APISIX's route to the AI gateway
+const APISIX: LlmRoute = {
+	kind: 'apisix',
+	baseUrl: new URL('http://gateway.test/'),
+	consumerKey: 'key'
+};
+// A Twake gateway, which knows the harness by its key
+const GATEWAY: LlmRoute = {
+	kind: 'gateway',
+	baseUrl: new URL('http://twake-gateway.test/'),
+	key: 'gateway-key'
+};
+
 // A client of a gateway that answers as the test says, with the time its calls have to answer in
-function clientOf(fetchImpl: typeof fetch, timeoutMs = 1_000): LlmClient {
+function clientOf(fetchImpl: typeof fetch, timeoutMs = 1_000, route: LlmRoute = APISIX): LlmClient {
 	return makeLlmClient({
-		baseUrl: new URL('http://gateway.test/'),
-		consumerKey: 'key',
+		route,
 		model: 'a-model',
 		maxTokens: 16,
 		timeoutMs,
@@ -188,5 +200,63 @@ describe('the client of a model', () => {
 			50
 		);
 		await expect(ask(client)).rejects.toMatchObject({ kind: 'timeout' });
+	});
+});
+
+// What a gateway received of the calls made to it
+interface Received {
+	readonly url: string;
+	readonly headers: Record<string, string>;
+	readonly body: Record<string, unknown>;
+}
+
+// A gateway that answers every call with a few words, and keeps what it received
+function recording(): { readonly fetchImpl: typeof fetch; readonly received: Received[] } {
+	const received: Received[] = [];
+	const fetchImpl: typeof fetch = async (input, init) => {
+		received.push({
+			url: String(input),
+			headers: { ...(init?.headers as Record<string, string>) },
+			body: JSON.parse(String(init?.body)) as Record<string, unknown>
+		});
+		return Response.json({ choices: [{ message: { content: 'Hi' }, finish_reason: 'stop' }] });
+	};
+	return { fetchImpl, received };
+}
+
+describe('a call to a Twake gateway', () => {
+	it('goes to the gateway at its v1 route, which knows the harness by its key as a bearer token', async () => {
+		const { fetchImpl, received } = recording();
+		await ask(clientOf(fetchImpl, 1_000, GATEWAY));
+		expect(received).toHaveLength(1);
+		expect(received[0]?.url).toBe('http://twake-gateway.test/v1/chat/completions');
+		expect(received[0]?.headers['authorization']).toBe('Bearer gateway-key');
+		expect(received[0]?.headers['apikey']).toBeUndefined();
+	});
+
+	it('keeps the path the gateway is served under, whether its address ends with a slash or not', async () => {
+		for (const base of ['http://twake-gateway.test/ai', 'http://twake-gateway.test/ai/']) {
+			const { fetchImpl, received } = recording();
+			const route: LlmRoute = { kind: 'gateway', baseUrl: new URL(base), key: 'gateway-key' };
+			await ask(clientOf(fetchImpl, 1_000, route));
+			expect(received[0]?.url).toBe('http://twake-gateway.test/ai/v1/chat/completions');
+		}
+	});
+});
+
+describe('a call through APISIX', () => {
+	// Until the gateway is deployed, dev goes on as it did: the same route, the same key in the same
+	// header, and the same body
+	it('is the request the harness always made: the llm route and the key in the apikey header', async () => {
+		const { fetchImpl, received } = recording();
+		await ask(clientOf(fetchImpl, 1_000, APISIX));
+		expect(received).toHaveLength(1);
+		expect(received[0]?.url).toBe('http://gateway.test/llm/v1/chat/completions');
+		expect(received[0]?.headers).toEqual({ 'content-type': 'application/json', apikey: 'key' });
+		expect(received[0]?.body).toEqual({
+			model: 'a-model',
+			messages: [{ role: 'user', content: 'Hello' }],
+			max_tokens: 16
+		});
 	});
 });

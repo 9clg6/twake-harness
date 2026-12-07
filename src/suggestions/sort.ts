@@ -18,13 +18,9 @@ export const DECISION_TIMEOUT_MS = 5000;
 
 // The gateway's client for the decision model, held to the limits above wherever it is called from:
 // the matrix role's channels and the agents' turns
-export function makeDecisionClient(
-	gateway: Pick<LlmClientOptions, 'baseUrl' | 'consumerKey'>,
-	model: string
-): LlmClient {
+export function makeDecisionClient(route: LlmClientOptions['route'], model: string): LlmClient {
 	return makeLlmClient({
-		baseUrl: gateway.baseUrl,
-		consumerKey: gateway.consumerKey,
+		route,
 		model,
 		maxTokens: DECISION_MAX_TOKENS,
 		timeoutMs: DECISION_TIMEOUT_MS
