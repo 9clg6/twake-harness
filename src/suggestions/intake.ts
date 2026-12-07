@@ -6,7 +6,8 @@ import { withPrincipal, type Db } from '../db/client.js';
 import { enqueueJob } from '../jobs/queue.js';
 import { principalOfMatrixUser } from '../principals/identity.js';
 import { suggestGroup, type Quoted, type SuggestPayload } from './job.js';
-import type { LlmClient } from '../llm/client.js';
+import { attributionOf } from '../agent/attribution.js';
+import type { LlmModel } from '../llm/client.js';
 import { MAX_LENGTH, mayArrangeMeeting } from './prefilter.js';
 import { MEETING_THRESHOLD, meetingRequest, readMeeting } from './sort.js';
 import { readSettings } from './repository.js';
@@ -53,9 +54,9 @@ export interface IntakeDeps {
 	readonly db: Db;
 	readonly log: FastifyBaseLogger;
 	readonly now?: () => number;
-	// The client of the gateway's models: with a decision model set, it tells the messages that
-	// arrange a meeting, in place of the words the harness looks for without one
-	readonly llm?: LlmClient;
+	// The gateway's decision model: when it is set, it tells the messages that arrange a meeting, in
+	// place of the words the harness looks for without one
+	readonly llm?: LlmModel;
 }
 
 // The messages of the channels the listener was invited to come to the matrix role, and of no
@@ -100,9 +101,11 @@ export function makeSuggestionIntake(deps: IntakeDeps): SuggestionIntake {
 
 	// Whether a decision model takes the messages to arrange a meeting. It is a net, as the words
 	// are: the model that then reads them decides what to propose. A sorting that fails, for any
-	// reason, falls back on the words.
+	// reason, falls back on the words. The call is the usage of `owner`, whom the messages are read
+	// for, and says so to the gateway.
 	async function arranges(
-		llm: LlmClient,
+		llm: LlmModel,
+		owner: string,
 		quoted: readonly Quoted[],
 		text: string,
 		roomId: string
@@ -114,7 +117,9 @@ export function makeSuggestionIntake(deps: IntakeDeps): SuggestionIntake {
 		sorting += 1;
 		try {
 			const started = performance.now();
-			const sorted = await llm.complete(meetingRequest(quoted), []);
+			const sorted = await llm
+				.as(attributionOf(owner, 'room-sort'))
+				.complete(meetingRequest(quoted), []);
 			const probability = readMeeting(sorted.content);
 			log.info(
 				{ roomId, probability, durationMs: Math.round(performance.now() - started) },
@@ -200,7 +205,11 @@ export function makeSuggestionIntake(deps: IntakeDeps): SuggestionIntake {
 				log.info({ roomId, eventId: message.eventId, reason: 'no_recipient' }, 'channel ignored');
 				return;
 			}
-			if (llm !== undefined && !(await arranges(llm, quoted, message.text, roomId))) return;
+			// One sorting serves the owners of a conversation, who are one or two: it is the usage of
+			// whoever wrote the message when they are among them, and of the first of them otherwise
+			const payer =
+				owners.find((owner) => owner.toLowerCase() === sender.toLowerCase()) ?? owners[0] ?? sender;
+			if (llm !== undefined && !(await arranges(llm, payer, quoted, message.text, roomId))) return;
 			let queued = 0;
 			for (const owner of owners) {
 				const payload: SuggestPayload = {

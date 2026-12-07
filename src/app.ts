@@ -44,7 +44,7 @@ import {
 import { readJsonColumn, withPrincipal, type Db, type Tx } from './db/client.js';
 import { getMessages, type Locale, type Messages } from './i18n/messages.js';
 import { enqueueJob, type EnqueueInput } from './jobs/queue.js';
-import type { LlmClient } from './llm/client.js';
+import type { LlmModel } from './llm/client.js';
 import { FAILURE_SERIALIZERS } from './logging/failures.js';
 import { makeMatrixAdmin } from './matrix/admin.js';
 import { announceCommands } from './matrix/commands.js';
@@ -94,7 +94,7 @@ export interface AppOptions {
 	readonly db: Db;
 	readonly logStream?: Writable;
 	readonly authenticator?: Authenticator;
-	readonly llm?: LlmClient;
+	readonly llm?: LlmModel;
 	readonly assistants?: AssistantService;
 	readonly agent?: AgentService;
 	// The present as the agent reads it; the system clock unless a test sets its own

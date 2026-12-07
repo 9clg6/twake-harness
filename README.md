@@ -188,7 +188,7 @@ flowchart LR
 
 - **Synapse** pushes to the matrix role, an application service, through APISIX, and the role calls Synapse back through the `matrix` route. `npm run matrix:registration` prints the registration Synapse loads; the harness needs MSC3202 (device masquerading) and MSC2409 (to-device events pushed with the transactions) enabled there.
 - **APISIX** carries the model, an OpenAI-style chat completions API on the `llm` route, the contracts and their OpenAPI document, OpenBao on the `openbao` route, where the assistants' keys may be escrowed, and the token broker's `delegation` route.
-- **The Twake AI gateway** takes the model calls in place of the `llm` route once `LLM_GATEWAY_URL` is set (see [docs/configuration.md](docs/configuration.md)).
+- **The Twake AI gateway** takes the model calls in place of the `llm` route once `LLM_GATEWAY_URL` is set, and is told for each call whose it is and why, for the AI quotas (see [docs/architecture.md](docs/architecture.md#model-calls)).
 - **PostgreSQL** is reached as a plain role, never a superuser: row-level security keeps each owner's rows to them. Migrations run at start, under an advisory lock.
 - **RabbitMQ** brings the applications' events on the `activity` exchange, and Calendar's invitations on its own fanout, to the worker role.
 - **Access tokens** are checked against the JWKS of the platform's OIDC provider.

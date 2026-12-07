@@ -2,7 +2,7 @@
 
 ## Stack and conventions
 
-Aligned with `twake-workplace-common-settings` wherever it has an opinion: TypeScript in strict mode as ES modules, npm, Vitest, Drizzle with postgres.js, zod, ESLint flat config and Prettier with tabs. A turn is a LangGraph graph, with `@langchain/langgraph` and no LangChain model package: the model is still called through the harness's own client, behind APISIX or, once `LLM_GATEWAY_URL` is set, at the Twake AI gateway. The HTTP layer is Fastify: common-settings is a SvelteKit application and carries no backend framework, Fastify is the server already used in Twake backends, and its pino logger writes the JSON lines with a request id that the spec requires. Node 24.
+Aligned with `twake-workplace-common-settings` wherever it has an opinion: TypeScript in strict mode as ES modules, npm, Vitest, Drizzle with postgres.js, zod, ESLint flat config and Prettier with tabs. A turn is a LangGraph graph, with `@langchain/langgraph` and no LangChain model package: the model is still called through the harness's own client, behind APISIX or, once `LLM_GATEWAY_URL` is set, at the Twake AI gateway, which is told whose each call is (see Architecture, Model calls). The HTTP layer is Fastify: common-settings is a SvelteKit application and carries no backend framework, Fastify is the server already used in Twake backends, and its pino logger writes the JSON lines with a request id that the spec requires. Node 24.
 
 Code follows the Twake JavaScript and TypeScript conventions: named exports only, explicit types on exported symbols, `unknown` for external data, no enums, `#` for private members, comments only for business reasons.
 

@@ -23,7 +23,7 @@ import { getMessages, type Messages } from '../i18n/messages.js';
 import { DEFAULT_LEASE_MS } from '../jobs/worker.js';
 import { listActivitiesSince, type Activity } from '../journal/repository.js';
 import { activityView, LISTENING_JOURNAL_TOOL, makeListeningJournalTool } from '../journal/tool.js';
-import { LlmError, makeLlmClient, type LlmClient, type LlmMessage } from '../llm/client.js';
+import { LlmError, makeLlmModel, type LlmMessage, type LlmModel } from '../llm/client.js';
 import { isRecord } from '../matrix/json.js';
 import { listMemory } from '../memory/repository.js';
 import { ORGANIZATION_PRINCIPAL, type Principal } from '../principals/principal.js';
@@ -118,7 +118,8 @@ import {
 	type SuggestionResult
 } from './suggestion.js';
 import type { AvailabilityPayload } from '../suggestions/availability.js';
-import { makeDecisionClient } from '../suggestions/sort.js';
+import { makeDecisionModel } from '../suggestions/sort.js';
+import { attributionOf } from './attribution.js';
 
 export type SessionTarget =
 	| { readonly kind: 'new' }
@@ -333,7 +334,7 @@ export type OwnerTurnResult =
 	| { readonly kind: 'failed'; readonly error: string };
 
 export interface AgentService {
-	readonly llm: LlmClient;
+	readonly llm: LlmModel;
 	readonly tools: ToolRegistry;
 	readonly gate: TurnGate;
 	readonly contracts: ContractCatalog;
@@ -369,7 +370,7 @@ export interface AgentServiceDeps {
 	readonly config: Config;
 	readonly db: Db;
 	readonly log: FastifyBaseLogger;
-	readonly llm?: LlmClient;
+	readonly llm?: LlmModel;
 	readonly clock?: Clock;
 	// Where its role counts the calls it freezes and those it replays
 	readonly consentMetrics: ConsentMetrics;
@@ -389,16 +390,18 @@ export function makeAgentService(deps: AgentServiceDeps): AgentService {
 	// answers each member in their own language, as it always did
 	const withLanguage = (persona: string, messages: Messages): string =>
 		withAddressing(`${persona} ${messages.language.speak}`, messages);
-	const llm =
+	// The models of the gateway, shared by every turn: each turn, brief, suggestion and sorting makes
+	// its own client of them, for its own caller
+	const assistantModel =
 		deps.llm ??
-		makeLlmClient({
+		makeLlmModel({
 			route: config.llm.route,
 			model: config.llm.model,
 			maxTokens: config.llm.maxTokens,
 			timeoutMs: config.llm.timeoutMs,
 			log: deps.log
 		});
-	const decisionLlm = makeDecisionClient(config.llm.route, config.llm.decisionModel);
+	const decisionModel = makeDecisionModel(config.llm.route, config.llm.decisionModel);
 	const { consentMetrics } = deps;
 	const contracts = makeContractCatalog({ config, log: deps.log, consentMetrics });
 	// The sources the owner may have their assistant listen to, and the one a brief may offer after
@@ -728,6 +731,12 @@ export function makeAgentService(deps: AgentServiceDeps): AgentService {
 
 	async function runAdmittedTurn(input: OwnerTurnInput): Promise<OwnerTurnResult> {
 		const { principal, target } = input;
+		// Whose every model call of this turn is, and why, as admission and the day's usage tell it: a
+		// yes that resumes a call is its owner's words, whatever turn froze the call. The assistant's
+		// model and the decision model, which routes, sorts and checks, say the same of the turn.
+		const caller = attributionOf(principal.id, input.origin ?? 'owner');
+		const llm = assistantModel.as(caller);
+		const decision = decisionModel.as(caller);
 		{
 			// A short transaction settles rights and the session; the model call runs outside it.
 			const opened = await withPrincipal(db, principal, async (tx) => {
@@ -935,7 +944,7 @@ export function makeAgentService(deps: AgentServiceDeps): AgentService {
 				contracts.contracts.find((c) => c.toolName === name && c.level === 'write');
 			const guard: TurnGuard = {
 				checkModel: config.llm.checkModel,
-				decision: decisionLlm,
+				decision,
 				action: (name) => {
 					const contract = written(name);
 					if (contract === undefined) return null;
@@ -1097,7 +1106,7 @@ export function makeAgentService(deps: AgentServiceDeps): AgentService {
 	const suggestions = makeSuggestionRunner({
 		config,
 		db,
-		llm,
+		llm: assistantModel,
 		contracts,
 		admission,
 		gate,
@@ -1120,7 +1129,7 @@ export function makeAgentService(deps: AgentServiceDeps): AgentService {
 	const briefs = makeBriefRunner({
 		config,
 		db,
-		llm,
+		llm: assistantModel,
 		tools,
 		admission,
 		gate,
@@ -1137,7 +1146,7 @@ export function makeAgentService(deps: AgentServiceDeps): AgentService {
 	});
 
 	return {
-		llm,
+		llm: assistantModel,
 		tools,
 		gate,
 		contracts,

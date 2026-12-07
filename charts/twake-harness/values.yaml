@@ -51,9 +51,10 @@ config:
   contractsOpenapiPath: ''
   # The root of the AI gateway the model calls go to, such as http://litellm.ai.svc:4000, with no
   # /v1: the harness adds /v1/chat/completions. Its key goes in secretEnv as LLM_GATEWAY_KEY, and
-  # the two go together. Empty means the llm route of APISIX, as the harness has always called its
-  # models. The harness reaches a gateway outside APISIX only through an egress rule in
-  # networkPolicy.extraEgress
+  # the two go together. Each call then tells the gateway whose it is (the owner's address), which
+  # feature makes it and whether the owner started it, for the AI quotas. Empty means the llm route
+  # of APISIX, as the harness has always called its models, which is told none of it. The harness
+  # reaches a gateway outside APISIX only through an egress rule in networkPolicy.extraEgress
   llmGatewayUrl: ''
   llmModel: qwen3.8
   # The model that checks an answer sentence by sentence, a fast one; empty means llmModel

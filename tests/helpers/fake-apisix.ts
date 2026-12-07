@@ -19,6 +19,10 @@ export interface ChatRequest {
 	messages: ChatMessage[];
 	tools?: unknown[];
 	max_tokens?: number;
+	// What a Twake gateway is told of the call: the user when no header carries them, and the
+	// service detail and the initiator
+	user?: string;
+	metadata?: { service_detail?: string; initiator?: string };
 }
 
 export interface ScriptedReply {
@@ -52,6 +56,27 @@ export interface RecordedCall {
 	readonly finishedAt: number;
 	readonly apiKey: string | null;
 	readonly request: ChatRequest;
+	// The route the call came by: APISIX's llm route, or the Twake gateway's own
+	readonly via: 'apisix' | 'gateway';
+	// The headers it carried, by their lower-case names
+	readonly headers: Record<string, string>;
+}
+
+// Whose a call to the model was and why, as a Twake gateway reads it: the user from the header
+// that names them, else from the field of the body, which a header cannot carry for some addresses,
+// and the service detail and the initiator from the metadata of the body
+export interface NamedCall {
+	readonly user: string | null;
+	readonly serviceDetail: string | null;
+	readonly initiator: string | null;
+}
+
+export function namedBy(call: RecordedCall): NamedCall {
+	return {
+		user: call.headers['x-litellm-customer-id'] ?? call.request.user ?? null,
+		serviceDetail: call.request.metadata?.service_detail ?? null,
+		initiator: call.request.metadata?.initiator ?? null
+	};
 }
 
 export interface ContractCall {
@@ -108,6 +133,8 @@ export interface ContractReply {
 export interface FakeApisix {
 	readonly baseUrl: string;
 	readonly consumerKey: string;
+	// The key a Twake gateway, served at the same address, knows the harness by, as a bearer token
+	readonly gatewayKey: string;
 	readonly llm: {
 		calls: RecordedCall[];
 		script: LlmScript;
@@ -652,6 +679,7 @@ export const INVITATION_CANCELLED: ContractReply = {
 
 export async function startFakeApisix(): Promise<FakeApisix> {
 	const consumerKey = 'test-consumer-key';
+	const gatewayKey = 'test-gateway-key';
 	const llm: FakeApisix['llm'] = {
 		calls: [],
 		script: echoScript,
@@ -692,7 +720,14 @@ export async function startFakeApisix(): Promise<FakeApisix> {
 		const url = new URL(req.url ?? '/', 'http://fake');
 		const apiKeyHeader = req.headers['apikey'];
 		const apiKey = typeof apiKeyHeader === 'string' ? apiKeyHeader : null;
-		if (apiKey !== consumerKey) {
+		// A Twake gateway at the same address: its chat completions, and its own key as a bearer token
+		const throughGateway = req.method === 'POST' && url.pathname === '/v1/chat/completions';
+		if (throughGateway) {
+			if (req.headers['authorization'] !== `Bearer ${gatewayKey}`) {
+				sendJson(res, 401, { error: { message: 'Authentication Error, invalid key' } });
+				return;
+			}
+		} else if (apiKey !== consumerKey) {
 			sendJson(res, 401, { message: 'Missing API key found in request' });
 			return;
 		}
@@ -867,7 +902,7 @@ export async function startFakeApisix(): Promise<FakeApisix> {
 			sendJson(res, 200, {});
 			return;
 		}
-		if (req.method === 'POST' && url.pathname === '/llm/v1/chat/completions') {
+		if (throughGateway || (req.method === 'POST' && url.pathname === '/llm/v1/chat/completions')) {
 			const startedAt = Date.now();
 			const callSeq = ++seq;
 			const request = (await readJson(req)) as ChatRequest;
@@ -898,7 +933,15 @@ export async function startFakeApisix(): Promise<FakeApisix> {
 				: (isCheck ? llm.checkScript : llm.script)(request, recorded.length);
 			if (reply.delayMs !== undefined) await sleep(reply.delayMs);
 			if (reply.hold !== undefined) await reply.hold;
-			recorded.push({ seq: callSeq, startedAt, finishedAt: Date.now(), apiKey, request });
+			recorded.push({
+				seq: callSeq,
+				startedAt,
+				finishedAt: Date.now(),
+				apiKey,
+				request,
+				via: throughGateway ? 'gateway' : 'apisix',
+				headers: headersOf(req)
+			});
 			if (reply.failWith !== undefined) {
 				sendJson(res, reply.failWith, { error: 'the model failed' });
 				return;
@@ -955,6 +998,7 @@ export async function startFakeApisix(): Promise<FakeApisix> {
 	return {
 		baseUrl: `http://127.0.0.1:${address.port}`,
 		consumerKey,
+		gatewayKey,
 		llm,
 		contracts,
 		audit,

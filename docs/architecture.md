@@ -35,6 +35,23 @@ A turn an event woke tells its owner nothing when admission refuses it by rate o
 
 The limits are the `ADMISSION_*` variables of the configuration. The chart sets each one from its `config.admission*` value (`admissionMaxInflight`, `admissionUserQueue`, `admissionUserPerMinute`, `admissionUserDailyTokens`, `admissionGlobalPerMinute`) only when that value is set, as a whole number, and `CHAT_RESERVE` from `config.chatReserve` only when it is set, as given, `0` included. One turn that calls several contracts can use tens of thousands of tokens, since every model call sends the conversation again, so a deployment where people test often may need a larger daily budget per user.
 
+## Model calls
+
+Every model call of the harness goes to one place. By default it is the `llm` route of APISIX, as it has always been, and the call tells that route nothing of whose it is. With `LLM_GATEWAY_URL` and `LLM_GATEWAY_KEY` set it is the Twake AI gateway, at `{LLM_GATEWAY_URL}/v1/chat/completions` with the key as a bearer token, and each call says whose it is and why, for the AI quotas the gateway holds:
+
+- the end user, as a typed identifier: `email:` and the owner's address as their token gave it, in the `x-litellm-customer-id` header, or in the `user` of the body when a header cannot carry it (a character that is not visible ASCII, such as an accent or a space);
+- the `service_detail` and the `initiator`, in the `metadata` of the body, which are the names of the quota contracts. The service itself, `harness`, is the one the gateway's key carries, and the harness does not send it.
+
+| What makes the call                                                                                                                              | `service_detail`     | `initiator` |
+| ------------------------------------------------------------------------------------------------------------------------------------------------ | -------------------- | ----------- |
+| the owner's own words: a turn, the yes that resumes a call, the brief they ask for in a turn, and the routing, sorting and checks of those turns | `harness.turn`       | `user`      |
+| an activity that woke the assistant                                                                                                              | `harness.wakeup`     | `system`    |
+| a suggestion made from the messages of a channel                                                                                                 | `harness.suggestion` | `system`    |
+| a brief the harness sends                                                                                                                        | `harness.brief`      | `system`    |
+| the sorting of the messages of a channel, which comes before any suggestion                                                                      | `harness.room-sort`  | `system`    |
+
+The first four are the origins admission counts by, and a call names the same origin as the day's usage it adds to, so that the gateway counts what the harness does; the sorting of a channel is no turn, and is admitted by none. The names of each origin are in one place, `attributionOf` in `src/agent/attribution.ts`, and a type that has a row for each of them keeps a new origin from going out unnamed. A call whose owner has no address, the organization agent's, names no user: the gateway counts it as the deployment's own usage. One sorting of a channel serves the one or two owners of a conversation; it is the usage of whoever wrote the message when they are among them, and of the first of them otherwise. No call is made but by a client that was told its caller (`LlmModel.as`), so that none goes out anonymous by omission.
+
 ## Identity
 
 One person is one principal everywhere in the harness: the subject of their platform token, which is their email. A user of the homeserver is that same person: `@alice:<MATRIX_SERVER_NAME>` is the principal `alice@<MATRIX_MAIL_DOMAIN>`, and the mail domain defaults to the server name. The creator conversation, the API, the email by which an event from RabbitMQ names its recipient and the owner header of the contract calls all carry that principal, so the assistant created from Twake Chat is the one the API returns for the owner's token, and a delegation keyed by email at the gateway matches. A principal of another mail domain has no account on the homeserver, so no room can be opened for it: the API refuses to create its assistant with a 422.
