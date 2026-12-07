@@ -6,7 +6,7 @@ import { withPrincipal, type Db } from '../db/client.js';
 import { enqueueJob } from '../jobs/queue.js';
 import { principalOfMatrixUser } from '../principals/identity.js';
 import { suggestGroup, type Quoted, type SuggestPayload } from './job.js';
-import { attributionOf } from '../agent/attribution.js';
+import { callerOf } from '../agent/attribution.js';
 import type { LlmModel } from '../llm/client.js';
 import { MAX_LENGTH, mayArrangeMeeting } from './prefilter.js';
 import { MEETING_THRESHOLD, meetingRequest, readMeeting } from './sort.js';
@@ -118,7 +118,7 @@ export function makeSuggestionIntake(deps: IntakeDeps): SuggestionIntake {
 		try {
 			const started = performance.now();
 			const sorted = await llm
-				.as(attributionOf(owner, 'room-sort'))
+				.as(callerOf(owner, 'room-sort', log))
 				.complete(meetingRequest(quoted), []);
 			const probability = readMeeting(sorted.content);
 			log.info(

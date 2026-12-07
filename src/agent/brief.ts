@@ -119,7 +119,7 @@ import {
 	type SpendingOrigin,
 	type SpentReason
 } from './admission.js';
-import { attributionOf } from './attribution.js';
+import { callerOf } from './attribution.js';
 import { LIST_CALENDAR_EVENTS } from './calendar.js';
 import { withoutAnyCallMarkup } from './call-markup.js';
 import {
@@ -1385,7 +1385,7 @@ export function makeBriefRunner(deps: BriefRunnerDeps): BriefRunner {
 						told,
 						log,
 						{ date, timeZone, locale },
-						attributionOf(principal.id, spending)
+						callerOf(principal.id, spending, log)
 					)
 				: { text: null, tokens: 0 };
 		// The model's brief repeats titles people wrote, unasked, every morning: its Markdown renders

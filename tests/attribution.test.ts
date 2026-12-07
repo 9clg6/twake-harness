@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { attributionOf, emailIdentifier } from '../src/agent/attribution.js';
+import { attributionOf, callerOf, emailIdentifier } from '../src/agent/attribution.js';
 
 // The names are those of the quota contracts' services, for the harness: a turn the owner started,
 // the wake-up of an activity, a suggestion, the composition of a brief, and the sorting of the
@@ -52,5 +52,51 @@ describe('whose a model call is, and why', () => {
 		expect(atTheLimit).toHaveLength(314);
 		expect(emailIdentifier(atTheLimit)).toBe(`email:${atTheLimit}`);
 		expect(emailIdentifier(`a${atTheLimit}`)).toBeNull();
+	});
+});
+
+// The principal of a person is the subject of their token. A deployment whose tokens carry an opaque
+// subject instead of an address would have every call of every owner counted as the deployment's
+// own, which no quota refuses: the log says it, where nothing else would
+describe('the caller of a model call, and what the log says of a call that names no one', () => {
+	function logged(): {
+		readonly lines: { fields: Record<string, unknown>; msg: string }[];
+		readonly log: { warn(fields: Record<string, unknown>, msg: string): void };
+	} {
+		const lines: { fields: Record<string, unknown>; msg: string }[] = [];
+		return {
+			lines,
+			log: {
+				warn(fields, msg) {
+					lines.push({ fields, msg });
+				}
+			}
+		};
+	}
+
+	it('is whose the principal is, and says nothing, when the principal is an address', () => {
+		const { lines, log } = logged();
+		expect(callerOf('alice@example.org', 'brief', log)).toEqual(
+			attributionOf('alice@example.org', 'brief')
+		);
+		expect(lines).toEqual([]);
+	});
+
+	it('warns, with the principal, when a person’s principal is no address, whose calls are then no one’s', () => {
+		const { lines, log } = logged();
+		const subject = 'f47ac10b-58cc-4372-a567-0e02b2c3d479';
+		expect(callerOf(subject, 'owner', log).user).toBeNull();
+		expect(lines).toEqual([
+			{
+				fields: { principal: subject },
+				msg: 'model call names no user: the principal is no email address'
+			}
+		]);
+	});
+
+	it('says nothing of the organization agent, which is no person’s and names no one by design', () => {
+		const { lines, log } = logged();
+		expect(callerOf('org', 'owner', log).user).toBeNull();
+		expect(lines).toEqual([]);
 	});
 });

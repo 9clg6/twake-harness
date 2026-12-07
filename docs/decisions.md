@@ -24,3 +24,10 @@ Categories: UX, UI, Product, Architecture, Infra, Tech.
 - Decided by: agent (session on the AI quotas work), to be confirmed by the harness maintainers.
 - Why: Admission and the day's usage already count the first two that way, and the gateway then counts what they do. One call cannot be split between two owners, and the message of the author is what started it. `email:org` does not match the pattern of a typed identifier, and the member who wrote to the organization agent is named in the text of their message, not as the principal of the turn: counting the call against them is a decision of its own.
 - Scope: `src/agent/brief.ts`, `src/agent/service.ts`, `src/suggestions/intake.ts`, `src/agent/attribution.ts`.
+
+## 2026-12-07, [Architecture] A call whose principal is no email address names no user, and the log says so
+
+- Decision: A model call names a user only when its principal is an address, `email:` and the address passing no 320 characters, which the quota contracts take as a typed identifier. Any other principal, such as an opaque token subject, names no one: the gateway counts its calls as the deployment's own usage, which no quota refuses. The harness warns on each such call, with the principal, but for the organization agent's, which is no person's.
+- Decided by: agent (session on the AI quotas work), to be confirmed by the harness maintainers.
+- Why: The principal of a person is the subject of their token, and nothing in it says which address, if any, is theirs. Naming them by an address made up from it would count their usage against someone else, and naming no one hides that no quota reaches them: a deployment whose tokens carry no address would bypass its quotas without a sign, hence the warning.
+- Scope: `src/agent/attribution.ts` (`callerOf`), the turn, brief, suggestion and intake call sites, `docs/architecture.md`, `docs/adr/0005-model-call-names-its-owner.md`.

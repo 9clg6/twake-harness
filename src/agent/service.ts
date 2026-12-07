@@ -119,7 +119,7 @@ import {
 } from './suggestion.js';
 import type { AvailabilityPayload } from '../suggestions/availability.js';
 import { makeDecisionModel } from '../suggestions/sort.js';
-import { attributionOf } from './attribution.js';
+import { callerOf } from './attribution.js';
 
 export type SessionTarget =
 	| { readonly kind: 'new' }
@@ -734,7 +734,7 @@ export function makeAgentService(deps: AgentServiceDeps): AgentService {
 		// Whose every model call of this turn is, and why, as admission and the day's usage tell it: a
 		// yes that resumes a call is its owner's words, whatever turn froze the call. The assistant's
 		// model and the decision model, which routes, sorts and checks, say the same of the turn.
-		const caller = attributionOf(principal.id, input.origin ?? 'owner');
+		const caller = callerOf(principal.id, input.origin ?? 'owner', input.log);
 		const llm = assistantModel.as(caller);
 		const decision = decisionModel.as(caller);
 		{

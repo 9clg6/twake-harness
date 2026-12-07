@@ -56,7 +56,7 @@ import {
 } from '../suggestions/slots.js';
 import type { Proposal } from '../suggestions/text.js';
 import type { Admission } from './admission.js';
-import { attributionOf } from './attribution.js';
+import { callerOf } from './attribution.js';
 import {
 	dateIn,
 	describeMoment,
@@ -1225,7 +1225,7 @@ export function makeSuggestionRunner(deps: SuggestionDeps): SuggestionRunner {
 				try {
 					turn = await runTurn(
 						{
-							llm: llm.as(attributionOf(owner, 'suggestion')),
+							llm: llm.as(callerOf(owner, 'suggestion', turnLog)),
 							tools: registry,
 							log: turnLog,
 							maxToolCalls: suggestionMaxToolCalls(config),

@@ -1,4 +1,5 @@
 import type { Attribution } from '../llm/client.js';
+import { ORGANIZATION_PRINCIPAL } from '../principals/principal.js';
 import type { SpendingOrigin } from './admission.js';
 
 // What a model call is made for: what spends its owner's day, which is the origin admission already
@@ -36,4 +37,21 @@ export function emailIdentifier(principal: string): string | null {
 // as well.
 export function attributionOf(principal: string, origin: CallOrigin): Attribution {
 	return { user: emailIdentifier(principal), ...NAMES_OF_ORIGIN[origin] };
+}
+
+// `attributionOf`, and a warning when the call names no one though a person's principal makes it.
+// The principal of a person is the subject of their token: a deployment whose tokens carry an opaque
+// subject, and no address, would have every call of every owner counted as the deployment's own,
+// which no quota refuses, and nothing would say so. The organization agent is no person's, and names
+// no one by design.
+export function callerOf(
+	principal: string,
+	origin: CallOrigin,
+	log: { warn(fields: Record<string, unknown>, msg: string): void }
+): Attribution {
+	const attribution = attributionOf(principal, origin);
+	if (attribution.user === null && principal !== ORGANIZATION_PRINCIPAL) {
+		log.warn({ principal }, 'model call names no user: the principal is no email address');
+	}
+	return attribution;
 }
