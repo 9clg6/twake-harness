@@ -782,6 +782,7 @@ function template(
 		);
 		laid.push(section(words.assigned, lines, moreOf(lines.length, false, words.more), false));
 	}
+	if (unread.size > 0) laid.push(line(words.retry));
 	if (examples.length > 0) laid.push(line(words.footer(examples.slice(0, 2))));
 	return {
 		text: laid.map((part) => part.text).join('\n\n'),

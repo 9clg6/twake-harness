@@ -173,6 +173,8 @@ describe('my brief keeps the mails that matter, since my last brief', () => {
 		mails: [],
 		more: false
 	};
+	// Whether Mail cannot be read today
+	let mailDown = false;
 
 	// The briefs Alice's client received from her assistant, oldest first
 	const briefs = (): DecryptedMessage[] =>
@@ -238,6 +240,7 @@ describe('my brief keeps the mails that matter, since my last brief', () => {
 		r.h.apisix.contracts.handler = (call) => {
 			if (call.path === LIST_MAILBOXES) return { status: 200, body: MAILBOXES };
 			if (call.path === LIST_EMAILS) {
+				if (mailDown) return { status: 500, body: {} };
 				return {
 					status: 200,
 					body: { emails: inbox.mails.map(emailOf), next_cursor: inbox.more ? 'more' : null }
@@ -260,6 +263,7 @@ describe('my brief keeps the mails that matter, since my last brief', () => {
 		await seenEveryDay(r.h.db, ALICE);
 		await allowBriefReads(r.h.db, ALICE);
 		inbox = { mails: [], more: false };
+		mailDown = false;
 		r.h.apisix.llm.script = (request) =>
 			lastUser(request).startsWith('[brief]')
 				? { content: WRITTEN }
@@ -468,6 +472,30 @@ describe('my brief keeps the mails that matter, since my last brief', () => {
 		);
 		expect(tuesday.body).not.toContain('Pour enchaîner');
 		expect(String(tuesday.content['formatted_body'])).not.toContain('<ul></ul>');
+	});
+
+	it('tells me, when my mail could not be read, to ask for my brief again in a moment, in the brief the harness lays out, and not when everything was read', async () => {
+		const seen = briefs().length;
+		modelFails();
+		await pass('2026-10-28T07:00:00Z');
+		const healthy = await nextBrief(seen);
+		expect(healthy.body).not.toContain('envoie-moi mon brief');
+		mailDown = true;
+		await pass('2026-10-29T07:00:00Z');
+		const broken = await nextBrief(seen + 1);
+		expect(broken.body).toContain("Je n'ai pas pu lire tes mails aujourd'hui.");
+		expect(broken.body).toContain(
+			'Pour réessayer dans un moment, dis-moi « envoie-moi mon brief ».'
+		);
+	});
+
+	it('asks the model, when it writes the brief, to say what I can do about an application it could not read', async () => {
+		const seen = briefs().length;
+		const calls = briefCalls().length;
+		mailDown = true;
+		await pass('2026-10-30T07:00:00Z');
+		await nextBrief(seen);
+		expect(JSON.stringify(briefCalls().at(calls)?.messages)).toContain('envoie-moi mon brief');
 	});
 });
 
