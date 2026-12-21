@@ -32,6 +32,13 @@ Categories: UX, UI, Product, Architecture, Infra, Tech.
 - Why: The principal of a person is the subject of their token, and nothing in it says which address, if any, is theirs. Naming them by an address made up from it would count their usage against someone else, and naming no one hides that no quota reaches them: a deployment whose tokens carry no address would bypass its quotas without a sign, hence the warning.
 - Scope: `src/agent/attribution.ts` (`callerOf`), the turn, brief, suggestion and intake call sites, `docs/architecture.md`, `docs/adr/0005-model-call-names-its-owner.md`.
 
+## 2026-12-03, [Product] Usage statistics are anonymous totals per deployment and day
+
+- Decision: the harness counts its usage as totals per deployment and day, published by the worker role to the `user-activity` exchange as CloudEvents, and never as events about a person: no owner, no pseudonym, no room, no text, and nothing at all about a day with fewer than 5 active owners but how many have an assistant and how many were active. It is off by default (`STATISTICS_ENABLED`).
+- Decided by: Clément Guyon (option A, asked for in the Claude Code session of 2026-12-03, "go harness"), to be confirmed by the DPO of the platform before any deployment turns it on.
+- Why: a stable pseudonym per user is personal data, which these totals do not need to answer how much assistants are used and how their suggestions end.
+- Scope: the api and matrix roles (counting), the worker role (publication), the chart, docs/statistics.md.
+
 ## 2026-12-17, [Architecture] A client application's token holds the owner's conversation, and the harness answers its browser's preflight when told to
 
 - Decision: `AUTH_CLIENT_AUDIENCES` names the audiences of client applications, such as Twake Mail's client id, whose tokens are accepted on `POST /v1/chat`, `GET /v1/pending-calls` and the approve and refuse of a pending call, and on no other route. The owner is still the `sub` of the token. `AUTH_ANSWER_AUDIENCES` stays as it was, on approve and refuse alone. `CORS_ALLOWED_ORIGINS` names the exact origins whose browser may call those same four routes: the harness answers their preflight itself, before the gateway's secret check, for `Authorization` and `Content-Type`, with no credentials, and nothing is sent when it is empty, by default.
