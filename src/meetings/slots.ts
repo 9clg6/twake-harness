@@ -1,4 +1,4 @@
-import { dayAfter, instantIn, isoIn, weekdayOf } from '../agent/clock.js';
+import { dayAfter, daysFrom, instantIn, isoIn, weekdayOf } from '../agent/clock.js';
 
 export interface Busy {
 	readonly start: string;
@@ -58,6 +58,9 @@ const DAY_START = 9 * 60;
 const DAY_END = 18 * 60;
 const LUNCH_START = 12 * 60 + 30;
 const LUNCH_END = 14 * 60;
+// The longest stretch of a day without the lunch break, 14:00 to 18:00: a longer meeting has to run
+// over it, wherever it starts
+const LONGEST_STRETCH = DAY_END - LUNCH_END;
 // Busy this close to a slot leaves a person no break
 const BREAK_MS = 30 * MINUTE_MS;
 
@@ -66,8 +69,8 @@ interface Span {
 	readonly end: number;
 }
 
-interface Candidate {
-	readonly slot: MeetingSlot;
+// A slot whose instants are not yet written: only the ones that are returned are
+interface Candidate extends Omit<MeetingSlot, 'start' | 'end'> {
 	readonly start: number;
 	readonly end: number;
 }
@@ -82,7 +85,7 @@ function startsOf(rules: Rules): number[] {
 	const starts: number[] = [];
 	for (let at = DAY_START; at + durationMinutes <= DAY_END; at += STEP) {
 		const end = at + durationMinutes;
-		const inLunch = at < LUNCH_END && end > LUNCH_START;
+		const inLunch = durationMinutes <= LONGEST_STRETCH && at < LUNCH_END && end > LUNCH_START;
 		const inPart =
 			dayPart === 'morning' ? end <= LUNCH_START : dayPart !== 'afternoon' || at >= LUNCH_END;
 		if (!inLunch && inPart) starts.push(at);
@@ -95,12 +98,11 @@ function candidateAt(
 	people: readonly { readonly person: Person; readonly spans: readonly Span[] | null }[],
 	optional: ReadonlySet<string>,
 	start: number,
-	end: number,
-	timeZone: string
+	end: number
 ): Candidate | null {
-	const slot: MeetingSlot = {
-		start: isoIn(new Date(start), timeZone),
-		end: isoIn(new Date(end), timeZone),
+	const slot: Candidate = {
+		start,
+		end,
 		missing: [],
 		optionalMissing: [],
 		unknown: [],
@@ -115,13 +117,13 @@ function candidateAt(
 			slot.chained.push(person.id);
 		}
 	}
-	return { slot, start, end };
+	return slot;
 }
 
-const rank = ({ slot }: Candidate): number[] => [
-	slot.missing.length,
-	slot.optionalMissing.length,
-	slot.chained.length
+const rank = ({ missing, optionalMissing, chained }: Candidate): number[] => [
+	missing.length,
+	optionalMissing.length,
+	chained.length
 ];
 
 function byRank(a: Candidate, b: Candidate): number {
@@ -146,13 +148,15 @@ function candidatesOf(input: SearchInput, now: Date): Candidate[] {
 	}));
 	const starts = startsOf(rules);
 	const found: Candidate[] = [];
-	for (let day = period.start; day <= period.end; day = dayAfter(day)) {
+	// Counted, not compared: the day after the last day the calendar can write is not after it
+	const days = daysFrom(period.start, period.end);
+	for (let counted = 0, day = period.start; counted <= days; counted += 1, day = dayAfter(day)) {
 		if (excluded.has(day) || !isWorkday(day)) continue;
 		for (const at of starts) {
 			const start = instantIn(day, at, timeZone).getTime();
 			if (start < now.getTime()) continue;
 			const end = start + rules.durationMinutes * MINUTE_MS;
-			const candidate = candidateAt(read, optional, start, end, timeZone);
+			const candidate = candidateAt(read, optional, start, end);
 			if (candidate !== null) found.push(candidate);
 		}
 	}
@@ -176,7 +180,14 @@ function bestOf(pool: Candidate[]): Candidate[] {
 // later, so that nothing is proposed in the past.
 export function findMeetingSlots(input: SearchInput, now: Date): Found {
 	const found = candidatesOf(input, now);
-	const exact = found.filter(({ slot }) => slot.missing.length === 0);
+	const exact = found.filter(({ missing }) => missing.length === 0);
 	const picked = bestOf(exact.length > 0 ? exact : found);
-	return { exact: exact.length > 0, slots: picked.map(({ slot }) => slot) };
+	return {
+		exact: exact.length > 0,
+		slots: picked.map(({ start, end, ...who }) => ({
+			start: isoIn(new Date(start), input.timeZone),
+			end: isoIn(new Date(end), input.timeZone),
+			...who
+		}))
+	};
 }

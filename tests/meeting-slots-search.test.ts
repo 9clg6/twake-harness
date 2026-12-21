@@ -1,4 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { spawn, type ChildProcess } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+import { afterEach, describe, expect, it } from 'vitest';
 
 import { findMeetingSlots } from '../src/meetings/slots.js';
 
@@ -487,5 +490,109 @@ describe('the change to summer time in Paris, on the last Sunday of March', () =
 		});
 		expect(starts(monday)).toEqual(['2027-03-29 17:00']);
 		expect(monday.slots[0]?.end).toMatch(/T18:00(:00)?(\.000)?\+02:00$/);
+	});
+});
+
+describe('the longest meetings, which may run over the lunch break', () => {
+	it('puts nothing over the lunch break up to 240 minutes, the longest stretch without it', () => {
+		const found = search({ rules: { durationMinutes: 240 } });
+		expect(starts(found)).toEqual(['2027-01-04 14:00']);
+	});
+
+	it('lets a meeting of more than 240 minutes run over the lunch break, from the first hour of the day', () => {
+		const found = search({ rules: { durationMinutes: 241 } });
+		expect(starts(found)[0]).toBe('2027-01-04 09:00');
+		expect(found.exact).toBe(true);
+		expect(
+			new Date(found.slots[0]?.end ?? '').getTime() -
+				new Date(found.slots[0]?.start ?? '').getTime()
+		).toBe(241 * 60_000);
+	});
+
+	it('finds a slot of five hours, nine to two, and still none in the afternoon or the morning only', () => {
+		const long = search({ rules: { durationMinutes: 300 } });
+		expect(starts(long)[0]).toBe('2027-01-04 09:00');
+		expect(long.slots[0]?.end).toMatch(/T14:00/);
+		expect(search({ rules: { durationMinutes: 300, dayPart: 'morning' } }).slots).toEqual([]);
+		expect(search({ rules: { durationMinutes: 300, dayPart: 'afternoon' } }).slots).toEqual([]);
+	});
+});
+
+describe('a busy range whose end comes before its start', () => {
+	it('is ignored, for the people asked and for the person who asks', () => {
+		const reversed = busy(`${MONDAY}T12:00:00+01:00`, `${MONDAY}T09:00:00+01:00`);
+		const found = search({
+			people: [me([reversed]), person(ANA, [reversed]), person(BOB)]
+		});
+		expect(found.exact).toBe(true);
+		expect(starts(found)).toEqual(['2027-01-04 09:00', '2027-01-04 10:00', '2027-01-04 11:00']);
+		for (const slot of found.slots) expect(slot).toMatchObject({ missing: [], chained: [] });
+	});
+});
+
+// The search of a period that ends on the last day the calendar can write used to loop for ever
+// on the day after it, and a loop like that blocks its thread: no test timeout, no SIGTERM stops
+// it. So it runs in a process of its own that the test kills, whatever happens.
+describe('a period on the last day the calendar can write', () => {
+	const SLOTS = fileURLToPath(new URL('../src/meetings/slots.ts', import.meta.url));
+	const LIMIT_MS = 8000;
+	const children: ChildProcess[] = [];
+	afterEach(() => {
+		for (const child of children.splice(0)) child.kill('SIGKILL');
+	});
+
+	function searchApart(
+		period: { start: string; end: string },
+		selfBusy: readonly Busy[]
+	): Promise<{ exited: boolean; out: string }> {
+		const script = `
+			const { findMeetingSlots } = await import(${JSON.stringify(SLOTS)});
+			const me = { id: 'me', name: 'Me', self: true, busy: ${JSON.stringify(selfBusy)} };
+			const ana = { id: 'ana', name: 'Ana', self: false, busy: [] };
+			const found = findMeetingSlots({
+				timeZone: 'Europe/Paris',
+				period: ${JSON.stringify(period)},
+				people: [me, ana],
+				rules: { durationMinutes: 60, dayPart: null, excludedDays: [], optional: [] }
+			}, new Date('2027-01-03T12:00:00+01:00'));
+			console.log(JSON.stringify({ count: found.slots.length }));`;
+		const child = spawn(
+			process.execPath,
+			['--input-type=module', '--import', 'tsx', '-e', script],
+			{
+				stdio: ['ignore', 'pipe', 'inherit']
+			}
+		);
+		children.push(child);
+		let out = '';
+		child.stdout.on('data', (chunk: Buffer) => (out += chunk.toString('utf8')));
+		return new Promise((resolve) => {
+			const timer = setTimeout(() => {
+				child.kill('SIGKILL');
+				resolve({ exited: false, out });
+			}, LIMIT_MS);
+			child.on('exit', () => {
+				clearTimeout(timer);
+				resolve({ exited: true, out });
+			});
+		});
+	}
+
+	it.each<[string, { start: string; end: string }]>([
+		['a single day', { start: '9999-12-31', end: '9999-12-31' }],
+		['two days', { start: '9999-12-30', end: '9999-12-31' }]
+	])('answers, with or without a slot, for %s, instead of looping', async (_, period) => {
+		const result = await searchApart(period, []);
+		expect(result.exited, 'the search did not return in time and was killed').toBe(true);
+		const { count } = JSON.parse(result.out) as { count: number };
+		expect(count).toBeLessThanOrEqual(3);
+	});
+
+	it('answers when the person who asks is busy for ever, the other way to reach the end', async () => {
+		const result = await searchApart({ start: '9999-12-31', end: '9999-12-31' }, [
+			busy('2000-01-01T00:00:00Z', '9999-12-31T23:59:00Z')
+		]);
+		expect(result.exited, 'the search did not return in time and was killed').toBe(true);
+		expect(JSON.parse(result.out)).toEqual({ count: 0 });
 	});
 });
