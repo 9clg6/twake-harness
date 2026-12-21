@@ -1,0 +1,182 @@
+import { dayAfter, instantIn, isoIn, weekdayOf } from '../agent/clock.js';
+
+export interface Busy {
+	readonly start: string;
+	readonly end: string;
+}
+
+export interface Person {
+	readonly id: string;
+	readonly name: string;
+	readonly self: boolean;
+	// Null when their agenda is not visible to the person who asks: never counted free or absent
+	readonly busy: readonly Busy[] | null;
+}
+
+export interface Rules {
+	readonly durationMinutes: number;
+	readonly dayPart: 'morning' | 'afternoon' | null;
+	readonly excludedDays: readonly string[];
+	readonly optional: readonly string[];
+}
+
+// Days as dateIn writes them, both included
+export interface Days {
+	readonly start: string;
+	readonly end: string;
+}
+
+export interface SearchInput {
+	readonly timeZone: string;
+	readonly period: Days;
+	readonly people: readonly Person[];
+	readonly rules: Rules;
+}
+
+export interface MeetingSlot {
+	readonly start: string;
+	readonly end: string;
+	// Those who must come and are busy, those who may not come and are busy, those whose agenda is
+	// unknown, and those who are free but busy within half an hour of the slot
+	readonly missing: string[];
+	readonly optionalMissing: string[];
+	readonly unknown: string[];
+	readonly chained: string[];
+}
+
+export interface Found {
+	// True when nobody who must come is missing from any slot
+	readonly exact: boolean;
+	readonly slots: readonly MeetingSlot[];
+}
+
+const MAX_SLOTS = 3;
+const MINUTE_MS = 60_000;
+// A slot starts on the hour or the half hour, in working hours, and never over the lunch break
+const STEP = 30;
+const DAY_START = 9 * 60;
+const DAY_END = 18 * 60;
+const LUNCH_START = 12 * 60 + 30;
+const LUNCH_END = 14 * 60;
+// Busy this close to a slot leaves a person no break
+const BREAK_MS = 30 * MINUTE_MS;
+
+interface Span {
+	readonly start: number;
+	readonly end: number;
+}
+
+interface Candidate {
+	readonly slot: MeetingSlot;
+	readonly start: number;
+	readonly end: number;
+}
+
+// A span that only touches another at a point does not overlap it: a meeting that ends when the
+// next starts leaves both free
+const overlaps = (spans: readonly Span[], from: number, to: number): boolean =>
+	spans.some((span) => span.start < to && span.end > from);
+
+function startsOf(rules: Rules): number[] {
+	const { durationMinutes, dayPart } = rules;
+	const starts: number[] = [];
+	for (let at = DAY_START; at + durationMinutes <= DAY_END; at += STEP) {
+		const end = at + durationMinutes;
+		const inLunch = at < LUNCH_END && end > LUNCH_START;
+		const inPart =
+			dayPart === 'morning' ? end <= LUNCH_START : dayPart !== 'afternoon' || at >= LUNCH_END;
+		if (!inLunch && inPart) starts.push(at);
+	}
+	return starts;
+}
+
+// The slot as everyone sees it, or null when the person who asks is busy
+function candidateAt(
+	people: readonly { readonly person: Person; readonly spans: readonly Span[] | null }[],
+	optional: ReadonlySet<string>,
+	start: number,
+	end: number,
+	timeZone: string
+): Candidate | null {
+	const slot: MeetingSlot = {
+		start: isoIn(new Date(start), timeZone),
+		end: isoIn(new Date(end), timeZone),
+		missing: [],
+		optionalMissing: [],
+		unknown: [],
+		chained: []
+	};
+	for (const { person, spans } of people) {
+		if (spans === null) slot.unknown.push(person.id);
+		else if (overlaps(spans, start, end)) {
+			if (person.self) return null;
+			(optional.has(person.id) ? slot.optionalMissing : slot.missing).push(person.id);
+		} else if (overlaps(spans, start - BREAK_MS, start) || overlaps(spans, end, end + BREAK_MS)) {
+			slot.chained.push(person.id);
+		}
+	}
+	return { slot, start, end };
+}
+
+const rank = ({ slot }: Candidate): number[] => [
+	slot.missing.length,
+	slot.optionalMissing.length,
+	slot.chained.length
+];
+
+function byRank(a: Candidate, b: Candidate): number {
+	const [x, y] = [rank(a), rank(b)];
+	for (const [i, n] of x.entries()) if (n !== (y[i] ?? 0)) return n - (y[i] ?? 0);
+	return a.start - b.start;
+}
+
+const isWorkday = (day: string): boolean => !['saturday', 'sunday'].includes(weekdayOf(day));
+
+// Every slot of the period that the person who asks can attend, from the present on, in the order
+// of the days and of the hours
+function candidatesOf(input: SearchInput, now: Date): Candidate[] {
+	const { timeZone, period, people, rules } = input;
+	const optional = new Set(rules.optional);
+	const excluded = new Set(rules.excludedDays);
+	const read = people.map((person) => ({
+		person,
+		spans:
+			person.busy?.map(({ start, end }) => ({ start: Date.parse(start), end: Date.parse(end) })) ??
+			null
+	}));
+	const starts = startsOf(rules);
+	const found: Candidate[] = [];
+	for (let day = period.start; day <= period.end; day = dayAfter(day)) {
+		if (excluded.has(day) || !isWorkday(day)) continue;
+		for (const at of starts) {
+			const start = instantIn(day, at, timeZone).getTime();
+			if (start < now.getTime()) continue;
+			const end = start + rules.durationMinutes * MINUTE_MS;
+			const candidate = candidateAt(read, optional, start, end, timeZone);
+			if (candidate !== null) found.push(candidate);
+		}
+	}
+	return found;
+}
+
+// The best candidates in order, none overlapping another
+function bestOf(pool: Candidate[]): Candidate[] {
+	const picked: Candidate[] = [];
+	for (const candidate of pool.sort(byRank)) {
+		if (picked.length === MAX_SLOTS) break;
+		if (picked.every((p) => candidate.end <= p.start || candidate.start >= p.end)) {
+			picked.push(candidate);
+		}
+	}
+	return picked;
+}
+
+// The three best slots of the period, none overlapping another: where nobody who must come is
+// missing when such a slot exists, the least bad otherwise. The earliest start is the present or
+// later, so that nothing is proposed in the past.
+export function findMeetingSlots(input: SearchInput, now: Date): Found {
+	const found = candidatesOf(input, now);
+	const exact = found.filter(({ slot }) => slot.missing.length === 0);
+	const picked = bestOf(exact.length > 0 ? exact : found);
+	return { exact: exact.length > 0, slots: picked.map(({ slot }) => slot) };
+}

@@ -1,0 +1,439 @@
+import { describe, expect, it } from 'vitest';
+
+import { findMeetingSlots } from '../src/meetings/slots.js';
+
+// The pure search behind POST /v1/meeting-slots, as the contract of 2026-12-21 states it. Instants
+// go in and out as ISO strings with an offset, the second argument is the present as a Date, and the
+// result is { exact, slots } with, per slot, start, end, missing, optionalMissing, unknown, chained.
+
+const PARIS = 'Europe/Paris';
+const ME = 'p-me';
+const ANA = 'p-ana';
+const BOB = 'p-bob';
+const CAROL = 'p-carol';
+
+// January 2027: Monday the 4th, Friday the 8th, then the weekend, then Monday the 11th. The present
+// is the Sunday before, so that nothing is in the past unless a test says so.
+const SUNDAY = new Date('2027-01-03T12:00:00+01:00');
+const MONDAY = '2027-01-04';
+const TUESDAY = '2027-01-05';
+
+interface Busy {
+	readonly start: string;
+	readonly end: string;
+}
+interface Person {
+	readonly id: string;
+	readonly name: string;
+	readonly self: boolean;
+	readonly busy: readonly Busy[] | null;
+}
+interface Rules {
+	readonly durationMinutes: number;
+	readonly dayPart: 'morning' | 'afternoon' | null;
+	readonly excludedDays: readonly string[];
+	readonly optional: readonly string[];
+}
+interface Found {
+	readonly exact: boolean;
+	readonly slots: readonly {
+		readonly start: string;
+		readonly end: string;
+		readonly missing: string[];
+		readonly optionalMissing: string[];
+		readonly unknown: string[];
+		readonly chained: string[];
+	}[];
+}
+
+const person = (id: string, busy: readonly Busy[] | null = [], self = false): Person => ({
+	id,
+	name: `Name of ${id}`,
+	self,
+	busy
+});
+const me = (busy: readonly Busy[] = []): Person => person(ME, busy, true);
+const busy = (start: string, end: string): Busy => ({ start, end });
+// Busy from the evening before to the evening after, in Paris winter time: the whole day
+const allDay = (day: string): Busy => busy(`${day}T00:00:00+01:00`, `${day}T23:59:00+01:00`);
+
+interface Search {
+	readonly people?: readonly Person[];
+	readonly period?: { start: string; end: string };
+	readonly rules?: Partial<Rules>;
+	readonly timeZone?: string;
+	readonly now?: Date;
+}
+
+function search(options: Search = {}): Found {
+	const input = {
+		timeZone: options.timeZone ?? PARIS,
+		period: options.period ?? { start: MONDAY, end: MONDAY },
+		people: options.people ?? [me(), person(ANA), person(BOB)],
+		rules: {
+			durationMinutes: 60,
+			dayPart: null,
+			excludedDays: [],
+			optional: [],
+			...options.rules
+		}
+	};
+	return findMeetingSlots(input, options.now ?? SUNDAY) as Found;
+}
+
+// "2027-01-04 09:00": the wall time of an instant in Paris, whatever offset its text carries
+const wall = new Intl.DateTimeFormat('sv-SE', {
+	timeZone: PARIS,
+	year: 'numeric',
+	month: '2-digit',
+	day: '2-digit',
+	hour: '2-digit',
+	minute: '2-digit',
+	hourCycle: 'h23'
+});
+const parisTime = (iso: string): string => wall.format(new Date(iso));
+const starts = (found: Found): string[] => found.slots.map((slot) => parisTime(slot.start));
+
+describe('the order and the number of the slots', () => {
+	it('gives the three earliest when everyone is free, back to back, each as long as asked', () => {
+		const found = search({ period: { start: MONDAY, end: '2027-01-08' } });
+		expect(found.exact).toBe(true);
+		expect(starts(found)).toEqual(['2027-01-04 09:00', '2027-01-04 10:00', '2027-01-04 11:00']);
+		for (const slot of found.slots) {
+			expect(new Date(slot.end).getTime() - new Date(slot.start).getTime()).toBe(60 * 60_000);
+			expect(slot).toMatchObject({ missing: [], optionalMissing: [], unknown: [], chained: [] });
+		}
+	});
+
+	it('never gives two slots that overlap, even when the later one would start earlier than the first ends', () => {
+		const found = search({ rules: { durationMinutes: 90 } });
+		expect(starts(found)).toEqual(['2027-01-04 09:00', '2027-01-04 10:30', '2027-01-04 14:00']);
+		for (const [i, slot] of found.slots.entries()) {
+			const next = found.slots[i + 1];
+			if (next !== undefined) {
+				expect(new Date(slot.end).getTime()).toBeLessThanOrEqual(new Date(next.start).getTime());
+			}
+		}
+	});
+
+	it('writes the instants with the offset of the time zone asked', () => {
+		const found = search();
+		expect(found.slots[0]?.start).toMatch(/^2027-01-04T09:00(:00)?(\.000)?\+01:00$/);
+		expect(found.slots[0]?.end).toMatch(/^2027-01-04T10:00(:00)?(\.000)?\+01:00$/);
+		const tokyo = search({ timeZone: 'Asia/Tokyo' });
+		expect(tokyo.slots[0]?.start).toMatch(/^2027-01-04T09:00(:00)?(\.000)?\+09:00$/);
+	});
+
+	it('keeps only the slots where nobody who must come is missing, as soon as one exists', () => {
+		const found = search({
+			period: { start: MONDAY, end: TUESDAY },
+			people: [me(), person(ANA, [allDay(MONDAY)]), person(BOB)]
+		});
+		expect(found.exact).toBe(true);
+		expect(starts(found)).toEqual(['2027-01-05 09:00', '2027-01-05 10:00', '2027-01-05 11:00']);
+		for (const slot of found.slots) expect(slot.missing).toEqual([]);
+	});
+
+	it('says it is not exact and gives the least bad when nobody can have everyone', () => {
+		const found = search({
+			people: [
+				me(),
+				person(ANA, [busy(`${MONDAY}T09:00:00+01:00`, `${MONDAY}T12:30:00+01:00`)]),
+				person(BOB, [busy(`${MONDAY}T14:00:00+01:00`, `${MONDAY}T18:00:00+01:00`)])
+			]
+		});
+		expect(found.exact).toBe(false);
+		expect(starts(found)).toEqual(['2027-01-04 09:00', '2027-01-04 10:00', '2027-01-04 11:00']);
+		for (const slot of found.slots) expect(slot.missing).toEqual([ANA]);
+	});
+
+	it('prefers fewer absent people to an earlier slot, then a slot where nobody is without a break', () => {
+		const found = search({
+			people: [
+				me(),
+				person(ANA, [busy(`${MONDAY}T09:00:00+01:00`, `${MONDAY}T12:30:00+01:00`)]),
+				person(BOB, [busy(`${MONDAY}T14:00:00+01:00`, `${MONDAY}T18:00:00+01:00`)]),
+				// Busy until ten to ten: 09:00 and 09:30 lose Carol too, 10:00 follows her meeting at once
+				person(CAROL, [busy(`${MONDAY}T09:00:00+01:00`, `${MONDAY}T09:50:00+01:00`)])
+			]
+		});
+		expect(found.exact).toBe(false);
+		expect(starts(found)).toEqual(['2027-01-04 10:30', '2027-01-04 11:30', '2027-01-04 14:00']);
+		expect(found.slots.map((slot) => slot.missing)).toEqual([[ANA], [ANA], [BOB]]);
+	});
+
+	it('tells who has no break, busy within 30 minutes before or after the slot', () => {
+		const found = search({
+			rules: { durationMinutes: 30 },
+			people: [
+				me(),
+				// Free from 09:50 to 10:50: the only slot of 30 minutes is 10:00, 10 minutes after one
+				// meeting and 20 before the next
+				person(ANA, [
+					busy(`${MONDAY}T09:00:00+01:00`, `${MONDAY}T09:50:00+01:00`),
+					busy(`${MONDAY}T10:50:00+01:00`, `${MONDAY}T18:00:00+01:00`)
+				]),
+				person(BOB)
+			]
+		});
+		expect(found.exact).toBe(true);
+		expect(starts(found)).toEqual(['2027-01-04 10:00']);
+		expect(found.slots[0]?.chained).toEqual([ANA]);
+	});
+
+	it('prefers a slot where nobody is without a break to an earlier one', () => {
+		const found = search({
+			rules: { durationMinutes: 30 },
+			people: [
+				me(),
+				person(ANA),
+				person(BOB, [busy(`${MONDAY}T09:10:00+01:00`, `${MONDAY}T09:50:00+01:00`)])
+			]
+		});
+		expect(starts(found)).toEqual(['2027-01-04 10:30', '2027-01-04 11:00', '2027-01-04 11:30']);
+	});
+});
+
+describe('the people who may be missing, and those whose agenda is not visible', () => {
+	it('never makes the search inexact for an absent optional person, and names them', () => {
+		const found = search({
+			rules: { optional: [BOB] },
+			people: [me(), person(ANA), person(BOB, [allDay(MONDAY)])]
+		});
+		expect(found.exact).toBe(true);
+		expect(starts(found)).toEqual(['2027-01-04 09:00', '2027-01-04 10:00', '2027-01-04 11:00']);
+		for (const slot of found.slots) {
+			expect(slot.missing).toEqual([]);
+			expect(slot.optionalMissing).toEqual([BOB]);
+		}
+	});
+
+	it('prefers a slot where the optional person comes to an earlier one where they do not', () => {
+		const found = search({
+			rules: { optional: [BOB] },
+			// Bob is busy until ten past ten: 10:30 follows his meeting closely, 11:00 does not
+			people: [
+				me(),
+				person(ANA),
+				person(BOB, [busy(`${MONDAY}T09:00:00+01:00`, `${MONDAY}T10:10:00+01:00`)])
+			]
+		});
+		expect(starts(found)).toEqual(['2027-01-04 11:00', '2027-01-04 14:00', '2027-01-04 15:00']);
+		for (const slot of found.slots) expect(slot.optionalMissing).toEqual([]);
+	});
+
+	it('counts a person whose agenda is not visible neither free nor absent, and lists them as unknown', () => {
+		const found = search({
+			rules: { optional: [ANA] },
+			people: [me(), person(ANA, null), person(BOB, null)]
+		});
+		expect(found.exact).toBe(true);
+		expect(found.slots.length).toBe(3);
+		for (const slot of found.slots) {
+			expect([...slot.unknown].sort()).toEqual([ANA, BOB]);
+			expect(slot.missing).toEqual([]);
+			expect(slot.optionalMissing).toEqual([]);
+			expect(slot.chained).toEqual([]);
+		}
+	});
+
+	it('never gives a slot where the person who asks is busy, even when it would be the only one', () => {
+		const found = search({
+			period: { start: MONDAY, end: TUESDAY },
+			people: [me([allDay(MONDAY)]), person(ANA), person(BOB)]
+		});
+		expect(starts(found)).toEqual(['2027-01-05 09:00', '2027-01-05 10:00', '2027-01-05 11:00']);
+		const never = search({ people: [me([allDay(MONDAY)]), person(ANA), person(BOB)] });
+		expect(never.slots).toEqual([]);
+	});
+});
+
+describe('the hours that count', () => {
+	it('gives nothing in the lunch break from 12:30 to 14:00, and a slot may end at 12:30 or start at 14:00', () => {
+		const found = search({
+			period: { start: MONDAY, end: TUESDAY },
+			rules: { durationMinutes: 90 },
+			people: [
+				me(),
+				person(ANA, [busy(`${MONDAY}T09:00:00+01:00`, `${MONDAY}T12:00:00+01:00`)]),
+				person(BOB)
+			]
+		});
+		expect(starts(found)).toEqual(['2027-01-04 14:00', '2027-01-04 15:30', '2027-01-05 09:00']);
+		const edge = search({
+			rules: { durationMinutes: 30 },
+			people: [
+				me(),
+				person(ANA, [
+					busy(`${MONDAY}T09:00:00+01:00`, `${MONDAY}T12:00:00+01:00`),
+					busy(`${MONDAY}T14:00:00+01:00`, `${MONDAY}T18:00:00+01:00`)
+				]),
+				person(BOB)
+			]
+		});
+		expect(starts(edge)).toEqual(['2027-01-04 12:00']);
+	});
+
+	it('stays between 9:00 and 18:00, a slot ending at 18:00 being allowed', () => {
+		const found = search({
+			people: [
+				me(),
+				person(ANA, [busy(`${MONDAY}T09:00:00+01:00`, `${MONDAY}T17:00:00+01:00`)]),
+				person(BOB)
+			]
+		});
+		expect(found.exact).toBe(true);
+		expect(starts(found)).toEqual(['2027-01-04 17:00']);
+		expect(found.slots[0]?.end).toMatch(/T18:00/);
+	});
+
+	it('gives nothing on a Saturday or a Sunday, and goes on to the Monday', () => {
+		expect(search({ period: { start: '2027-01-09', end: '2027-01-10' } }).slots).toEqual([]);
+		const found = search({
+			period: { start: '2027-01-08', end: '2027-01-11' },
+			people: [me(), person(ANA, [allDay('2027-01-08')]), person(BOB)]
+		});
+		expect(starts(found)).toEqual(['2027-01-11 09:00', '2027-01-11 10:00', '2027-01-11 11:00']);
+	});
+
+	it('gives nothing in the past, the first slot starting at the next half hour', () => {
+		const tenPastTen = new Date(`${MONDAY}T10:10:00+01:00`);
+		expect(starts(search({ now: tenPastTen, rules: { durationMinutes: 30 } }))).toEqual([
+			'2027-01-04 10:30',
+			'2027-01-04 11:00',
+			'2027-01-04 11:30'
+		]);
+	});
+
+	it('goes to the afternoon when the next half hour is in the lunch break, and to the next day once the day is over', () => {
+		const twentyToOne = new Date(`${MONDAY}T12:40:00+01:00`);
+		expect(starts(search({ now: twentyToOne, rules: { durationMinutes: 30 } }))[0]).toBe(
+			'2027-01-04 14:00'
+		);
+		const evening = new Date(`${MONDAY}T19:00:00+01:00`);
+		const found = search({ now: evening, period: { start: MONDAY, end: TUESDAY } });
+		expect(starts(found)).toEqual(['2027-01-05 09:00', '2027-01-05 10:00', '2027-01-05 11:00']);
+	});
+
+	it('skips the days the period excludes', () => {
+		const found = search({
+			period: { start: MONDAY, end: '2027-01-06' },
+			rules: { excludedDays: [MONDAY, TUESDAY] }
+		});
+		expect(starts(found)).toEqual(['2027-01-06 09:00', '2027-01-06 10:00', '2027-01-06 11:00']);
+	});
+});
+
+describe('the part of the day', () => {
+	it('keeps the mornings to slots that end at 12:30 at the latest', () => {
+		const found = search({
+			period: { start: MONDAY, end: TUESDAY },
+			rules: { dayPart: 'morning', durationMinutes: 90 }
+		});
+		expect(starts(found)).toEqual(['2027-01-04 09:00', '2027-01-04 10:30', '2027-01-05 09:00']);
+		const edge = search({
+			rules: { dayPart: 'morning', durationMinutes: 30 },
+			people: [
+				me(),
+				person(ANA, [busy(`${MONDAY}T09:00:00+01:00`, `${MONDAY}T12:00:00+01:00`)]),
+				person(BOB)
+			]
+		});
+		expect(starts(edge)).toEqual(['2027-01-04 12:00']);
+	});
+
+	it('keeps the afternoons to slots that start at 14:00 at the earliest', () => {
+		const found = search({ rules: { dayPart: 'afternoon', durationMinutes: 30 } });
+		expect(starts(found)).toEqual(['2027-01-04 14:00', '2027-01-04 14:30', '2027-01-04 15:00']);
+	});
+});
+
+describe('the busy ranges as the calendars give them', () => {
+	it('reads a range given in another offset as the instant it is', () => {
+		// 09:00 to 11:00 in New York is 15:00 to 17:00 in Paris
+		const found = search({
+			rules: { dayPart: 'afternoon' },
+			people: [
+				me(),
+				person(ANA, [busy(`${MONDAY}T09:00:00-05:00`, `${MONDAY}T11:00:00-05:00`)]),
+				person(BOB)
+			]
+		});
+		expect(found.exact).toBe(true);
+		expect(starts(found)).toEqual(['2027-01-04 14:00', '2027-01-04 17:00']);
+	});
+
+	it('reads a range over midnight on both of its days', () => {
+		const overNight = busy('2027-01-04T16:40:00+01:00', '2027-01-05T09:40:00+01:00');
+		const monday = search({
+			rules: { dayPart: 'afternoon' },
+			people: [me(), person(ANA, [overNight]), person(BOB)]
+		});
+		expect(monday.exact).toBe(true);
+		expect(starts(monday)).toEqual(['2027-01-04 14:00', '2027-01-04 15:00']);
+		const tuesday = search({
+			period: { start: TUESDAY, end: TUESDAY },
+			people: [me(), person(ANA, [overNight]), person(BOB)]
+		});
+		expect(tuesday.exact).toBe(true);
+		expect(tuesday.slots.length).toBeGreaterThan(0);
+		for (const slot of tuesday.slots) {
+			expect(new Date(slot.start).getTime()).toBeGreaterThanOrEqual(
+				new Date('2027-01-05T10:00:00+01:00').getTime()
+			);
+		}
+	});
+});
+
+describe('the change to summer time in Paris, on the last Sunday of March', () => {
+	// Friday 26 March 2027 is at +01:00, Monday 29 March at +02:00: the working day is the same on
+	// the wall, an hour earlier in UTC
+	const FRIDAY = '2027-03-26';
+	const MONDAY_AFTER = '2027-03-29';
+	const before = new Date('2027-03-20T12:00:00Z');
+
+	it('keeps 9:00 at 9:00 on the wall, with the offset of its day', () => {
+		const friday = search({ now: before, period: { start: FRIDAY, end: FRIDAY } });
+		const monday = search({ now: before, period: { start: MONDAY_AFTER, end: MONDAY_AFTER } });
+		expect(starts(friday)).toEqual(['2027-03-26 09:00', '2027-03-26 10:00', '2027-03-26 11:00']);
+		expect(starts(monday)).toEqual(['2027-03-29 09:00', '2027-03-29 10:00', '2027-03-29 11:00']);
+		expect(friday.slots[0]?.start).toMatch(/\+01:00$/);
+		expect(monday.slots[0]?.start).toMatch(/\+02:00$/);
+		expect(new Date(friday.slots[0]?.start ?? '').toISOString()).toBe('2027-03-26T08:00:00.000Z');
+		expect(new Date(monday.slots[0]?.start ?? '').toISOString()).toBe('2027-03-29T07:00:00.000Z');
+	});
+
+	it('reads the same busy hour the same way on both sides, the Monday against the Friday', () => {
+		// 09:00 to 10:10 on the wall, given in UTC
+		const fridayBusy = busy('2027-03-26T08:00:00Z', '2027-03-26T09:10:00Z');
+		const mondayBusy = busy('2027-03-29T07:00:00Z', '2027-03-29T08:10:00Z');
+		const friday = search({
+			now: before,
+			period: { start: FRIDAY, end: FRIDAY },
+			rules: { durationMinutes: 30 },
+			people: [me(), person(ANA, [fridayBusy]), person(BOB)]
+		});
+		const monday = search({
+			now: before,
+			period: { start: MONDAY_AFTER, end: MONDAY_AFTER },
+			rules: { durationMinutes: 30 },
+			people: [me(), person(ANA, [mondayBusy]), person(BOB)]
+		});
+		expect(starts(friday)).toEqual(['2027-03-26 11:00', '2027-03-26 11:30', '2027-03-26 14:00']);
+		expect(starts(monday)).toEqual(['2027-03-29 11:00', '2027-03-29 11:30', '2027-03-29 14:00']);
+	});
+
+	it('ends the working day at 18:00 on the wall after the change too', () => {
+		const monday = search({
+			now: before,
+			period: { start: MONDAY_AFTER, end: MONDAY_AFTER },
+			people: [
+				me(),
+				person(ANA, [busy('2027-03-29T09:00:00+02:00', '2027-03-29T17:00:00+02:00')]),
+				person(BOB)
+			]
+		});
+		expect(starts(monday)).toEqual(['2027-03-29 17:00']);
+		expect(monday.slots[0]?.end).toMatch(/T18:00(:00)?(\.000)?\+02:00$/);
+	});
+});
