@@ -56,6 +56,8 @@ const MINUTE_MS = 60_000;
 const STEP = 30;
 const DAY_START = 9 * 60;
 const DAY_END = 18 * 60;
+// Someone who asks for the morning does not expect noon to half past, though it is before lunch
+const NOON = 12 * 60;
 const LUNCH_START = 12 * 60 + 30;
 const LUNCH_END = 14 * 60;
 // The longest stretch of a day without the lunch break, 14:00 to 18:00: a longer meeting has to run
@@ -86,8 +88,7 @@ function startsOf(rules: Rules): number[] {
 	for (let at = DAY_START; at + durationMinutes <= DAY_END; at += STEP) {
 		const end = at + durationMinutes;
 		const inLunch = durationMinutes <= LONGEST_STRETCH && at < LUNCH_END && end > LUNCH_START;
-		const inPart =
-			dayPart === 'morning' ? end <= LUNCH_START : dayPart !== 'afternoon' || at >= LUNCH_END;
+		const inPart = dayPart === 'morning' ? end <= NOON : dayPart !== 'afternoon' || at >= LUNCH_END;
 		if (!inLunch && inPart) starts.push(at);
 	}
 	return starts;

@@ -380,21 +380,69 @@ describe('the hours that count', () => {
 });
 
 describe('the part of the day', () => {
-	it('keeps the mornings to slots that end at 12:30 at the latest', () => {
+	// The organizer busy until then: no slot of the morning is left for anybody
+	const meBusyUntil = (time: string) => [
+		me([busy(`${MONDAY}T09:00:00+01:00`, `${MONDAY}T${time}:00+01:00`)]),
+		person(ANA),
+		person(BOB)
+	];
+	const anaBusyUntil = (time: string) => [
+		me(),
+		person(ANA, [busy(`${MONDAY}T09:00:00+01:00`, `${MONDAY}T${time}:00+01:00`)]),
+		person(BOB)
+	];
+
+	it('keeps the mornings to slots that end at 12:00 at the latest', () => {
 		const found = search({
 			period: { start: MONDAY, end: TUESDAY },
 			rules: { dayPart: 'morning', durationMinutes: 90 }
 		});
 		expect(starts(found)).toEqual(['2027-01-04 09:00', '2027-01-04 10:30', '2027-01-05 09:00']);
-		const edge = search({
+		expect(found.slots[1]?.end).toMatch(/T12:00/);
+	});
+
+	it('offers 11:30 to 12:00 in the morning, and never 12:00 to 12:30', () => {
+		const found = search({
 			rules: { dayPart: 'morning', durationMinutes: 30 },
+			people: anaBusyUntil('11:30')
+		});
+		expect(found.exact).toBe(true);
+		expect(starts(found)).toEqual(['2027-01-04 11:30']);
+		expect(found.slots[0]?.end).toMatch(/T12:00/);
+		const noRoom = search({
+			rules: { dayPart: 'morning', durationMinutes: 30 },
+			people: meBusyUntil('12:00')
+		});
+		expect(noRoom.slots).toEqual([]);
+	});
+
+	it('never offers a morning slot that ends at 12:30, such as 11:30 to 12:30', () => {
+		const found = search({
+			rules: { dayPart: 'morning', durationMinutes: 60 },
+			people: anaBusyUntil('11:00')
+		});
+		expect(starts(found)).toEqual(['2027-01-04 11:00']);
+		const none = search({
+			rules: { dayPart: 'morning', durationMinutes: 60 },
+			people: meBusyUntil('11:30')
+		});
+		expect(none.slots).toEqual([]);
+	});
+
+	it('still offers 12:00 to 12:30 when no part of the day is asked', () => {
+		const found = search({
+			rules: { dayPart: null, durationMinutes: 30 },
 			people: [
 				me(),
-				person(ANA, [busy(`${MONDAY}T09:00:00+01:00`, `${MONDAY}T12:00:00+01:00`)]),
+				person(ANA, [
+					busy(`${MONDAY}T09:00:00+01:00`, `${MONDAY}T12:00:00+01:00`),
+					busy(`${MONDAY}T14:00:00+01:00`, `${MONDAY}T18:00:00+01:00`)
+				]),
 				person(BOB)
 			]
 		});
-		expect(starts(edge)).toEqual(['2027-01-04 12:00']);
+		expect(starts(found)).toEqual(['2027-01-04 12:00']);
+		expect(found.slots[0]?.end).toMatch(/T12:30/);
 	});
 
 	it('keeps the afternoons to slots that start at 14:00 at the earliest', () => {
