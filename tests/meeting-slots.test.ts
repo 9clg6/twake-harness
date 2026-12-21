@@ -568,10 +568,12 @@ describe('POST /v1/meeting-slots, the review of the harness', () => {
 		it('is required with a sentence: 403, and the model is not called', async () => {
 			const NOCHAT = await withoutChatRight();
 			h.apisix.llm.script = () => reads({ durationMinutes: 45 });
+			// The turn that set the user up has spent its own tokens already
+			const before = await spent(NOCHAT);
 			const res = await send(body(withMessage), NOCHAT);
 			expect(res.statusCode).toBe(403);
 			expect(h.apisix.llm.calls).toHaveLength(0);
-			expect(await spent(NOCHAT)).toBe(0);
+			expect(await spent(NOCHAT)).toBe(before);
 		});
 
 		it('is not required without a sentence, which calls no model', async () => {
