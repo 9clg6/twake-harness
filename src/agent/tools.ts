@@ -249,15 +249,21 @@ export async function runTool(
 
 const OPTION_MAX_LENGTH = 80;
 
+// A choice is a button in a client and one line of a list in a room: it holds on one line
+const optionArg = z
+	.string()
+	.transform((option) => option.trim().replace(/\s+/g, ' '))
+	.pipe(z.string().min(1).max(OPTION_MAX_LENGTH));
+
+// Models often fill an optional argument with nothing: it is then one they did not give
 const clarifyArgs = z.object({
-	question: z.string().min(1),
+	question: z.string().trim().min(1),
 	options: z
-		.array(z.string().min(1).max(OPTION_MAX_LENGTH))
-		.min(2)
+		.array(optionArg)
 		.max(4)
-		.refine((options) => new Set(options).size === options.length)
-		.optional(),
-	found: z.string().min(1).optional()
+		.refine((options) => options.length !== 1 && new Set(options).size === options.length)
+		.default([]),
+	found: z.string().trim().default('')
 });
 
 // Asking the user a question ends the turn: the question is the answer, beside what was found.
@@ -297,15 +303,15 @@ export const clarifyTool: Tool = {
 		if (!parsed.success) {
 			return {
 				result: {
-					error: `question is required; options, when given, are 2 to 4 distinct non-empty strings of at most ${OPTION_MAX_LENGTH} characters; found, when given, is not empty`
+					error: `question is required; options, when given, are 2 to 4 distinct non-empty strings of at most ${OPTION_MAX_LENGTH} characters`
 				}
 			};
 		}
-		const { question: text, options = [], found } = parsed.data;
+		const { question: text, options, found } = parsed.data;
 		return {
 			result: { asked: true },
-			final: askedAnswer(found ?? '', text, options),
-			asked: { text, options, ...(found === undefined ? {} : { found }) }
+			final: askedAnswer(found, text, options),
+			asked: { text, options, ...(found.length === 0 ? {} : { found }) }
 		};
 	}
 };

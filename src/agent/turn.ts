@@ -62,6 +62,7 @@ import {
 	type AskedQuestion,
 	type ToolCallStatus,
 	type ToolContext,
+	type ToolOutcome,
 	type ToolRegistry,
 	type TurnBrief
 } from './tools.js';
@@ -191,6 +192,15 @@ function countCharacters(messages: readonly LlmMessage[]): number {
 	let total = 0;
 	for (const message of messages) total += computeMessageSize(message);
 	return total;
+}
+
+// What a turn was given: the system prompt, the owner's words and the results, never the
+// assistant's own earlier answers, which are no data
+function givenIn(messages: readonly LlmMessage[]): string {
+	return messages
+		.filter((said) => said.role !== 'assistant')
+		.map((said) => said.content ?? '')
+		.join('\n');
 }
 
 // What the model reads for a call it made after one that ended the turn
@@ -719,8 +729,28 @@ export async function runTurn(deps: TurnDeps, input: TurnInput): Promise<TurnOut
 	const act = inLane();
 	// It may ask for something to be done: the model has every tool, and a write waits for a yes
 	const unsure = inLane(
-		'The user may be asking you to do something in their applications, or not. If you judge that they are, do it: they will be asked to confirm. If not, answer them.'
+		'The user may be asking you to do something in their applications, or not. If you judge that they are, do it: they will be asked to confirm. When what to do it to, or what to put in it, is ambiguous, ask them with clarify first. If not, answer them.'
 	);
+
+	// The task keys a question or its choices name that the turn was never given. They cannot be
+	// written again as an answer is, since a choice is what the owner may pick: the model asks again.
+	function inventedKeys(
+		{ asked }: ToolOutcome,
+		said: readonly LlmMessage[],
+		state: TurnStep
+	): readonly string[] {
+		if (
+			asked === undefined ||
+			input.grounding?.mode !== 'on' ||
+			comesFromOthers(input.context.origin)
+		) {
+			return [];
+		}
+		return unfoundedKeys(
+			[asked.text, ...asked.options].join('\n'),
+			givenIn([systemFor(state), ...past, ...said])
+		);
+	}
 
 	// Runs the calls of the model's last answer, in their order, up to the limit of the message
 	async function tools(state: TurnStep): Promise<TurnUpdate> {
@@ -799,12 +829,22 @@ export async function runTurn(deps: TurnDeps, input: TurnInput): Promise<TurnOut
 			}
 			if (tool !== null && args !== null) actions += 1;
 			const started = performance.now();
-			const outcome =
+			const ran: ToolOutcome =
 				tool === null
 					? { result: { error: `unknown tool ${call.function.name}` } }
 					: args === null
 						? { result: { error: 'arguments are not valid JSON' } }
 						: await runTool(tool, args, callContext);
+			const invented = inventedKeys(ran, [...state.messages, ...messages], state);
+			const outcome: ToolOutcome =
+				invented.length === 0
+					? ran
+					: {
+							result: {
+								error: 'ungrounded_question',
+								hint: `The user did not see this question: ${invented.join(', ')} is in none of the data you were given. Ask again with what the data holds.`
+							}
+						};
 			const status: ToolCallStatus =
 				tool === null
 					? 'unknown_tool'
@@ -941,13 +981,7 @@ export async function runTurn(deps: TurnDeps, input: TurnInput): Promise<TurnOut
 	}> {
 		const started = performance.now();
 		const seen = [systemFor(state), ...past, ...state.messages];
-		// What the turn was given: the system prompt, the owner's words and the results, never the
-		// assistant's own earlier answers, which are no data
-		const given = seen
-			.filter((said) => said.role !== 'assistant')
-			.map((said) => said.content ?? '')
-			.join('\n');
-		const keys = unfoundedKeys(words, given);
+		const keys = unfoundedKeys(words, givenIn(seen));
 		const sentences = sentencesOf(words, input.locale);
 		const results = withoutRoutePlans(state.messages)
 			.filter((said) => said.role === 'tool')

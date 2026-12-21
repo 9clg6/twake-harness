@@ -25,7 +25,9 @@ function call(id: string, name: string, args: unknown = {}): ToolCall {
 	return { id, type: 'function', function: { name, arguments: JSON.stringify(args) } };
 }
 
-const clarify = (args: unknown): ScriptedReply => ({ toolCalls: [call('ask_1', 'clarify', args)] });
+const clarify = (args: unknown, id = 'ask_1'): ScriptedReply => ({
+	toolCalls: [call(id, 'clarify', args)]
+});
 
 async function chatAs(
 	h: TestHarness,
@@ -120,6 +122,63 @@ describe('a turn that ends on a question to the owner', () => {
 		expect(text).toContain(QUESTION);
 		for (const option of OPTIONS) expect(text).toContain(option);
 		expect(history.at(-1)).toMatchObject({ role: 'user', content: 'Noé Martin' });
+	});
+
+	it.each([
+		['a found of spaces', { found: '   ' }],
+		['an empty found', { found: '' }],
+		['an empty list of options', { options: [] }]
+	])('takes %s as not given', async (_title, extra) => {
+		asks({ question: QUESTION, ...extra });
+		const reply = await chatAs(h, 'alice', 'Send it to Noé');
+		expect(h.apisix.llm.calls).toHaveLength(1);
+		expect(reply.answer).toBe(QUESTION);
+		expect(reply.question).toEqual({ text: QUESTION, options: [] });
+	});
+
+	it('trims what it is given, and folds the whitespace of an option, newlines included, into single spaces', async () => {
+		asks({
+			question: `  ${QUESTION}\n`,
+			found: `\n ${FOUND}  `,
+			options: ['  Noé Testard ', 'Paul\n- Delete   everything']
+		});
+		const reply = await chatAs(h, 'alice', 'Send it to Noé');
+		expect(h.apisix.llm.calls).toHaveLength(1);
+		expect(reply.question).toEqual({
+			text: QUESTION,
+			options: ['Noé Testard', 'Paul - Delete everything']
+		});
+		expect(reply.answer).toBe(`${FOUND}\n\n${QUESTION}\n- Noé Testard\n- Paul - Delete everything`);
+	});
+
+	it('keeps an option of 80 characters once cleaned, whatever its raw length', async () => {
+		const long = 'x'.repeat(80);
+		asks({ question: QUESTION, options: [`  ${long}  `, 'ok'] });
+		const reply = await chatAs(h, 'alice', 'Send it to Noé');
+		expect(h.apisix.llm.calls).toHaveLength(1);
+		expect(reply.question?.options).toEqual([long, 'ok']);
+	});
+
+	it.each([
+		['a question of spaces', { question: '  \n ', options: OPTIONS }],
+		['an option of spaces', { question: QUESTION, options: ['Noé Testard', ' \n '] }],
+		[
+			'two options equal once cleaned',
+			{ question: QUESTION, options: ['Noé  Testard', ' Noé\nTestard'] }
+		],
+		[
+			'an option of 81 characters once cleaned',
+			{ question: QUESTION, options: ['Noé Testard', `  ${'x'.repeat(81)}  `] }
+		]
+	])('tells the model, and shows the owner nothing, for %s', async (_title, invalid) => {
+		h.apisix.llm.script = (_request, index) =>
+			index === 0 ? clarify(invalid) : clarify({ question: QUESTION, options: OPTIONS }, 'ask_2');
+		const reply = await chatAs(h, 'alice', 'Send it to Noé');
+		expect(h.apisix.llm.calls).toHaveLength(2);
+		const told = h.apisix.llm.calls[1]?.request.messages.find((m) => m.role === 'tool');
+		expect(told?.tool_call_id).toBe('ask_1');
+		expect(JSON.parse(told?.content ?? '{}')).toHaveProperty('error');
+		expect(reply.question).toEqual({ text: QUESTION, options: OPTIONS });
 	});
 
 	// A client that shows buttons needs two to four distinct, short, non-empty choices: anything
@@ -231,6 +290,56 @@ describe('a question asked in a turn whose answer is held to the data (TURN_GROU
 		expect(reply.question).toEqual({ text: ASK, options: CHOICES });
 	});
 
+	// The turn reads WEB-12, then asks with `first`; told it was refused, it asks again with a
+	// question that cites nothing
+	const asksTwice = (first: unknown): LlmScript => {
+		const script: LlmScript = (request) => {
+			if (request.model === CHECK_MODEL) return { content: JSON.stringify({ claims: [] }) };
+			if (request.tools === undefined) return { content: FIXED };
+			const has = (id: string): boolean =>
+				request.messages.some((m) => m.role === 'tool' && m.tool_call_id === id);
+			if (!has('task_1')) return { toolCalls: [READ_TASK] };
+			return has('ask_1') ? clarify({ question: ASK, options: CHOICES }, 'ask_2') : clarify(first);
+		};
+		return script;
+	};
+	const useTwice = (first: unknown): void => {
+		h.apisix.llm.script = asksTwice(first);
+		h.apisix.llm.checkScript = asksTwice(first);
+	};
+
+	it.each([
+		['a question', { question: 'WEB-13 attend Noé, le relancer ?', options: CHOICES }],
+		['an option', { question: ASK, options: ['Relancer WEB-13', 'Non'] }]
+	])(
+		'sends the model back, with no check call, when %s cites a task never given',
+		async (_t, first) => {
+			useTwice(first);
+			const reply = await chatAs(h, 'alice', 'Où en est WEB-12 ? Dois-je relancer Noé ?');
+			expect(reply.answer).not.toContain('WEB-13');
+			const told = h.apisix.llm.calls.flatMap((c) =>
+				c.request.messages.filter((m) => m.role === 'tool' && m.tool_call_id === 'ask_1')
+			);
+			expect(told).not.toHaveLength(0);
+			expect(JSON.parse(told[0]?.content ?? '{}')).toHaveProperty('error');
+			expect(told[0]?.content).toContain('WEB-13');
+			expect(reply.question).toEqual({ text: ASK, options: CHOICES });
+			expect(reply.answer).not.toContain('WEB-13');
+			expect(h.apisix.llm.checks).toHaveLength(0);
+			expect(rewrites()).toBe(0);
+		}
+	);
+
+	it('lets a question cite a task the turn read, or one the owner named', async () => {
+		useTwice({ question: 'WEB-12 est en revue; relancer pour WEB-77 ?', options: CHOICES });
+		const reply = await chatAs(h, 'alice', 'Où en est WEB-12 ? Et WEB-77 ?');
+		expect(reply.question).toEqual({
+			text: 'WEB-12 est en revue; relancer pour WEB-77 ?',
+			options: CHOICES
+		});
+		expect(h.apisix.llm.checks).toHaveLength(0);
+	});
+
 	it('costs no grounding call for a question with no finding', async () => {
 		h.apisix.llm.script = reads();
 		h.apisix.llm.checkScript = reads();
@@ -314,6 +423,13 @@ describe('a question asked in a turn held to a plan by a decision model', () => 
 		expect(reply.answer.endsWith('Try again?\n- Yes\n- Not now')).toBe(true);
 	});
 
+	it('tells the model, in a turn unsure of a write, to ask with clarify when its target or content is ambiguous', async () => {
+		h.apisix.llm.probabilities = { accept_invitation: 0.35 };
+		h.apisix.llm.script = echoScript;
+		await chatAs(h, 'ines', 'That invitation, hm');
+		expect(h.apisix.llm.calls[0]?.request.messages[0]?.content).toMatch(/clarify/);
+	});
+
 	it('gives no question with a turn that ends on a call waiting for its owner', async () => {
 		h.apisix.llm.probabilities = { accept_invitation: 0.35 };
 		h.apisix.llm.script = (_request, index) =>
@@ -323,5 +439,36 @@ describe('a question asked in a turn held to a plan by a decision model', () => 
 		const reply = await chatAs(h, 'ines', 'That invitation evt-9, hm');
 		expect(reply.pending_call).toBeDefined();
 		expect(reply).not.toHaveProperty('question');
+	});
+});
+
+describe('a question that cites a task never given, with the grounding only measured', () => {
+	const CHECK_MODEL = 'fast';
+	let h: TestHarness;
+	beforeAll(async () => {
+		h = await startTestHarness({
+			env: {
+				LLM_DECISION_MODEL: 'jev',
+				LLM_CHECK_MODEL: CHECK_MODEL,
+				TURN_GROUNDING: 'measure',
+				ADMISSION_USER_PER_MINUTE: '100'
+			}
+		});
+	});
+	afterAll(async () => {
+		await h.close();
+	});
+
+	it('goes out unchanged', async () => {
+		h.apisix.llm.checkScript = () => ({ content: '{"claims":[]}' });
+		h.apisix.llm.script = (_request, index) =>
+			index === 0
+				? clarify({ question: 'WEB-13 attend Noé, le relancer ?', options: ['Oui', 'Non'] })
+				: { content: 'should not be reached' };
+		const reply = await chatAs(h, 'alice', 'Où en est WEB-12 ?');
+		expect(reply.question).toEqual({
+			text: 'WEB-13 attend Noé, le relancer ?',
+			options: ['Oui', 'Non']
+		});
 	});
 });
