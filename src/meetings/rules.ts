@@ -136,12 +136,23 @@ interface Reach {
 	readonly excludedDays: readonly string[];
 }
 
+const A_MONDAY = '2024-01-01';
+const weekOf = (day: string): number => Math.floor(daysFrom(A_MONDAY, day) / 7);
+
+// A weekday given in several weeks is the weekday the sentence named, not each of its dates: the
+// weeks searched keep theirs, and the other weeks lose it
+function inWeeksOf({ start, end }: Days, days: readonly string[]): string[] {
+	const searched = (day: string) => weekOf(start) <= weekOf(day) && weekOf(day) <= weekOf(end);
+	const kept = new Set(days.filter(searched).map(weekdayOf));
+	return days.filter((day) => searched(day) || !kept.has(weekdayOf(day)));
+}
+
 // Where to search when the sentence names the only days that suit. Days in a row are a period;
 // days apart leave out the other weekdays of the horizon. Either way they replace what an earlier
 // sentence said of the days: adding to it would soon leave no day at all.
 function reachOf(only: readonly string[], asked: Days | null, request: MeetingSlotsRequest): Reach {
 	const { horizon, period, rules } = request;
-	const days = [...only].sort();
+	const days = inWeeksOf(asked ?? period, only).sort();
 	const span = { start: days[0] ?? period.start, end: days.at(-1) ?? period.end };
 	const named = new Set(days.map(weekdayOf));
 	const workdays = (among: Days) => daysOf(among).filter(isWorkday);

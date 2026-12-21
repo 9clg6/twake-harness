@@ -357,6 +357,91 @@ describe('sentences one after the other, each read with the answer of the one be
 	});
 });
 
+// A small model gives "Tuesday or Wednesday" in both weeks of the horizon: it means the weekday.
+// The days outside the week the user looks at go when the same weekday is named inside it (H16).
+describe('the same day of the week given in both weeks', () => {
+	const WEEK2 = { start: MON2, end: '2027-01-17' };
+	// Monday, Wednesday and Friday of both weeks
+	const OTHERS = [MON, WED, FRI, MON2, WED2, FRI2];
+
+	it('searches the week looked at when days that follow each other are given in both weeks', () => {
+		const answer = read({ onlyDays: [TUE, WED, TUE2, WED2] });
+		expect(answer.period).toEqual({ start: TUE, end: WED });
+		expect(answer.rules.excludedDays).toEqual([]);
+		const request = requestOf({ rules: SHORT });
+		expect(everyDay(request, answer)).toEqual([TUE, WED]);
+	});
+
+	it('searches the second week when that is the week looked at', () => {
+		const answer = read({ onlyDays: [TUE, WED, TUE2, WED2] }, { period: WEEK2 });
+		expect(answer.period).toEqual({ start: TUE2, end: WED2 });
+		const request = requestOf({ period: WEEK2, rules: SHORT });
+		expect(everyDay(request, answer)).toEqual([TUE2, WED2]);
+	});
+
+	it('keeps the period looked at when separate days are given in both weeks', () => {
+		const answer = read({ onlyDays: [TUE, THU, TUE2, THU2] });
+		expect(answer.period).toEqual(WEEK);
+		expect(sorted(answer.rules.excludedDays)).toEqual(OTHERS);
+		const request = requestOf({ rules: SHORT });
+		expect(everyDay(request, answer)).toEqual([TUE, THU]);
+	});
+
+	it('keeps the second week as the period when that is the one looked at', () => {
+		const answer = read({ onlyDays: [TUE, THU, TUE2, THU2] }, { period: WEEK2 });
+		expect(answer.period).toEqual(WEEK2);
+		expect(sorted(answer.rules.excludedDays)).toEqual(OTHERS);
+		const request = requestOf({ period: WEEK2, rules: SHORT });
+		expect(everyDay(request, answer)).toEqual([TUE2, THU2]);
+	});
+
+	it('takes one weekday given in both weeks for that day of the week looked at', () => {
+		const first = read({ onlyDays: [FRI, FRI2] });
+		expect(first.period).toEqual({ start: FRI, end: FRI });
+		const second = read({ onlyDays: [FRI, FRI2] }, { period: WEEK2 });
+		expect(second.period).toEqual({ start: FRI2, end: FRI2 });
+	});
+
+	it('takes the whole week of a period already narrowed as the one looked at', () => {
+		const narrowed = { start: FRI, end: FRI };
+		const request = requestOf({ period: narrowed, rules: SHORT });
+		const answer = readRules(request, calling({ onlyDays: [TUE, FRI, TUE2, FRI2] }));
+		expect(answer.period).toEqual({ start: TUE, end: FRI });
+		expect(sorted(answer.rules.excludedDays)).toEqual(sorted([MON, WED, THU, MON2, WED2, THU2]));
+		expect(everyDay(request, answer)).toEqual([TUE, FRI]);
+	});
+
+	it('takes the period of the sentence for the week looked at when it gives one', () => {
+		const answer = read({ onlyDays: [TUE, THU, TUE2, THU2], period: WEEK2 });
+		expect(answer.period).toEqual(WEEK2);
+		expect(sorted(answer.rules.excludedDays)).toEqual(OTHERS);
+		const request = requestOf({ rules: SHORT });
+		expect(everyDay(request, answer)).toEqual([TUE2, THU2]);
+	});
+
+	it('searches the days of the week of the sentence when they follow each other', () => {
+		const answer = read({ onlyDays: [TUE, WED, TUE2, WED2], period: WEEK2 });
+		const request = requestOf({ rules: SHORT });
+		expect(everyDay(request, answer)).toEqual([TUE2, WED2]);
+	});
+
+	it('keeps two different days of the week even when one is in the other week', () => {
+		const answer = read({ onlyDays: [THU, MON2] });
+		expect(answer.period).toEqual({ start: THU, end: MON2 });
+		expect(sorted(answer.rules.excludedDays)).toEqual(sorted([TUE, WED, FRI, TUE2, WED2, FRI2]));
+		const request = requestOf({ rules: SHORT });
+		expect(everyDay(request, answer)).toEqual([THU, MON2]);
+	});
+
+	it('keeps days given only in the other week', () => {
+		const answer = read({ onlyDays: [TUE2, THU2] });
+		expect(answer.period).toEqual({ start: TUE2, end: THU2 });
+		expect(sorted(answer.rules.excludedDays)).toEqual(OTHERS);
+		const request = requestOf({ rules: SHORT });
+		expect(everyDay(request, answer)).toEqual([TUE2, THU2]);
+	});
+});
+
 describe('what the model is offered and told about the days', () => {
 	const completion: LlmCompletion = {
 		content: null,
