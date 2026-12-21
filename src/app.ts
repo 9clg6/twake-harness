@@ -1329,18 +1329,21 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
 				const parsed = meetingSlotsSchema.safeParse(request.body);
 				if (!parsed.success) return reply.code(400).send({ error: 'invalid request' });
 				const body = parsed.data;
-				const now = (options.clock ?? SYSTEM_CLOCK).now();
+				const clock = options.clock ?? SYSTEM_CLOCK;
 				let read: ReadRules = { understood: true, period: body.period, rules: body.rules };
 				if (body.message !== null) {
+					const record = await loadPrincipal(principal);
+					if (!record.actions.includes('chat')) return reply.code(403).send(FORBIDDEN);
 					const admitted = await agent.admission.admit(principal.id, 'owner');
 					if (!admitted.ok) {
 						return reply.code(429).send({ error: 'busy', reason: admitted.refusal.reason });
 					}
 					try {
 						const llm = agent.llm.as(callerOf(principal.id, 'meeting-slots', request.log));
-						const asked = await readMeetingRules(llm, body, body.message, now);
-						read = asked.read;
+						const asked = await readMeetingRules(llm, body, body.message, clock.now());
 						await agent.admission.recordUsage(principal.id, asked.tokens, 'owner');
+						if (asked.read === null) return reply.code(503).send({ error: 'model unavailable' });
+						read = asked.read;
 						request.log.info(
 							{ understood: read.understood, tokens: asked.tokens },
 							'meeting rules read'
@@ -1353,9 +1356,11 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
 					}
 				}
 				const { period, rules } = read;
+				// The model took time, and the wait for a turn of the same person more: read the present
+				// again so that no slot is in the past
 				const found = findMeetingSlots(
 					{ timeZone: body.timeZone, period, people: body.people, rules },
-					now
+					clock.now()
 				);
 				request.log.info(
 					{ people: body.people.length, slots: found.slots.length },

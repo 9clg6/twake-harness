@@ -1,6 +1,9 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 
 import { withPrincipal } from '../src/db/client.js';
+import type { LlmClient, LlmCompletion } from '../src/llm/client.js';
+import { readMeetingRules } from '../src/meetings/rules.js';
+import { meetingSlotsSchema } from '../src/meetings/request.js';
 import { startTestHarness, type TestHarness } from './helpers/app.js';
 import { namedBy, type ScriptedReply } from './helpers/fake-apisix.js';
 
@@ -451,5 +454,372 @@ describe('POST /v1/meeting-slots under admission', () => {
 		expect(h.apisix.llm.calls).toHaveLength(1);
 		expect((await post({ message: null })).status).toBe(200);
 		expect(h.apisix.llm.calls).toHaveLength(1);
+	});
+});
+
+// What the reviewers of 3222cdd asked for: a sentence of blanks, a model that is cut short, a user
+// whose right to chat is gone, a turn that is running, and what the model is shown to read.
+describe('POST /v1/meeting-slots, the review of the harness', () => {
+	let h: TestHarness;
+	// The present, which a test moves
+	let clockNow: Date;
+	const MAX_TOKENS = 3000;
+	const withMessage = { message: SENTENCE };
+	beforeAll(async () => {
+		h = await startTestHarness({
+			gateway: true,
+			clock: { now: () => clockNow },
+			env: {
+				AUTH_CLIENT_AUDIENCES: CALENDAR,
+				ADMISSION_USER_PER_MINUTE: '1000',
+				LLM_MAX_TOKENS: String(MAX_TOKENS)
+			}
+		});
+	});
+	afterAll(async () => {
+		await h.close();
+	});
+	beforeEach(() => {
+		// Friday 3 January 2031 at 23:30 UTC, which is Saturday the 4th, 00:30 in Paris
+		clockNow = new Date('2031-01-03T23:30:00Z');
+		h.apisix.llm.calls.length = 0;
+		h.apisix.llm.script = () => ({ content: 'Je ne comprends pas.' });
+	});
+
+	async function send(payload: unknown, sub = ALICE) {
+		const token = await h.issuer.mint({ sub, aud: CALENDAR });
+		return h.app.inject({
+			method: 'POST',
+			url: '/v1/meeting-slots',
+			headers: { authorization: `Bearer ${token}` },
+			payload: payload as Record<string, unknown>
+		});
+	}
+	const spent = async (owner: string): Promise<number> => {
+		const rows = await withPrincipal(
+			h.db,
+			{ id: owner },
+			(tx) =>
+				tx.sql<{ tokens: number }[]>`
+				select coalesce(sum(tokens), 0)::int as tokens from usage_daily where owner = ${owner}`
+		);
+		return rows[0]?.tokens ?? 0;
+	};
+
+	describe('a sentence of blanks', () => {
+		it.each([
+			['spaces', '   '],
+			['tabs and line breaks', ' \t\n \r\n ']
+		])('is refused with a 400, as an empty one is, and calls no model: %s', async (_, message) => {
+			const res = await send(body({ message }));
+			expect(res.statusCode).toBe(400);
+			expect(res.json()).toEqual({ error: 'invalid request' });
+			expect(h.apisix.llm.calls).toHaveLength(0);
+		});
+	});
+
+	describe('a busy range that ends before it starts', () => {
+		it('does not spoil the search of everybody: it is ignored', async () => {
+			const reversed = { start: '2031-01-06T12:00:00+01:00', end: '2031-01-06T09:00:00+01:00' };
+			const res = await send(
+				body({
+					people: [
+						{ id: ME, name: NAMES[0], self: true, busy: [] },
+						{ id: ANA, name: NAMES[1], self: false, busy: [reversed] }
+					]
+				})
+			);
+			expect(res.statusCode).toBe(200);
+			const answer = res.json() as Answer;
+			expect(answer.exact).toBe(true);
+			expect(utc(answer)[0]).toBe('2031-01-06T08:00:00.000Z');
+			expect(answer.slots[0]?.missing).toEqual([]);
+		});
+	});
+
+	describe('the right to chat', () => {
+		let users = 0;
+		// A user of its own for each test, whose right to chat has been taken away
+		async function withoutChatRight(): Promise<string> {
+			users += 1;
+			const NOCHAT = `nochat-${users}@test.local`;
+			const token = await h.issuer.mint({ sub: NOCHAT });
+			const talk = () =>
+				h.app.inject({
+					method: 'POST',
+					url: '/v1/chat',
+					headers: { authorization: `Bearer ${token}` },
+					payload: { message: 'bonjour' }
+				});
+			// The principal exists once it has asked for something that needs a right
+			expect((await talk()).statusCode).toBe(200);
+			await withPrincipal(
+				h.db,
+				{ id: NOCHAT },
+				(tx) => tx.sql`update principals set actions = '[]'::jsonb where id = ${NOCHAT}`
+			);
+			const chat = await talk();
+			expect(chat.statusCode, 'the premise: this user may not chat').toBe(403);
+			// The first turn above called the model; what follows counts its own calls
+			h.apisix.llm.calls.length = 0;
+			return NOCHAT;
+		}
+
+		it('is required with a sentence: 403, and the model is not called', async () => {
+			const NOCHAT = await withoutChatRight();
+			h.apisix.llm.script = () => reads({ durationMinutes: 45 });
+			const res = await send(body(withMessage), NOCHAT);
+			expect(res.statusCode).toBe(403);
+			expect(h.apisix.llm.calls).toHaveLength(0);
+			expect(await spent(NOCHAT)).toBe(0);
+		});
+
+		it('is not required without a sentence, which calls no model', async () => {
+			const NOCHAT = await withoutChatRight();
+			const res = await send(body(), NOCHAT);
+			expect(res.statusCode).toBe(200);
+			expect((res.json() as Answer).slots).toHaveLength(3);
+			expect(h.apisix.llm.calls).toHaveLength(0);
+		});
+
+		it('is still honoured for a user who has it', async () => {
+			h.apisix.llm.script = () => reads({ durationMinutes: 45 });
+			expect((await send(body(withMessage))).statusCode).toBe(200);
+			expect(h.apisix.llm.calls).toHaveLength(1);
+		});
+	});
+
+	describe('a model that is cut short', () => {
+		it('is a 503 model unavailable, not a sentence that was not understood, when it ran out of tokens without a tool call', async () => {
+			h.apisix.llm.script = () => ({ content: '', finishReason: 'length' });
+			const res = await send(body(withMessage));
+			expect(res.statusCode).toBe(503);
+			expect(res.json()).toEqual({ error: 'model unavailable' });
+		});
+
+		it('still has its tokens counted in the day of the owner', async () => {
+			const before = await spent(ALICE);
+			h.apisix.llm.script = () => ({
+				content: '',
+				finishReason: 'length',
+				usage: { promptTokens: 120, completionTokens: 30 }
+			});
+			await send(body(withMessage));
+			expect((await spent(ALICE)) - before).toBe(150);
+		});
+
+		it('is given the budget of the configuration, not one of its own', async () => {
+			await send(body(withMessage));
+			expect(h.apisix.llm.calls).toHaveLength(1);
+			expect(h.apisix.llm.calls[0]?.request.max_tokens).toBe(MAX_TOKENS);
+		});
+	});
+
+	describe('a failure that is not the model is not reported as the model', () => {
+		it('is no 503 model unavailable when the harness itself fails after the model answered', async () => {
+			await db_failOnUsage(async () => {
+				h.apisix.llm.script = () =>
+					reads({ durationMinutes: 45 }, { promptTokens: 120, completionTokens: 30 });
+				const res = await send(body(withMessage));
+				expect(res.statusCode).toBe(500);
+				expect(res.json()).not.toEqual({ error: 'model unavailable' });
+			});
+		});
+	});
+	// The usage of the day cannot be written: an error of the harness, never of the model
+	async function db_failOnUsage(run: () => Promise<void>): Promise<void> {
+		await h.db.sql.unsafe(
+			`create or replace function test_fail_usage() returns trigger language plpgsql as $$ begin raise exception 'usage is down'; end $$`
+		);
+		await h.db.sql.unsafe(
+			'create trigger test_fail_usage before insert or update on usage_daily for each row execute function test_fail_usage()'
+		);
+		try {
+			await run();
+		} finally {
+			await h.db.sql.unsafe('drop trigger test_fail_usage on usage_daily');
+			await h.db.sql.unsafe('drop function test_fail_usage()');
+		}
+	}
+
+	describe('a turn of the same person that is running', () => {
+		// Waits for a state the harness reaches by itself; the bound only turns a failure into an error
+		async function waitUntil(what: string, check: () => boolean | Promise<boolean>): Promise<void> {
+			for (let i = 0; i < 500; i += 1) {
+				if (await check()) return;
+				await new Promise((resolve) => setTimeout(resolve, 10));
+			}
+			throw new Error(`${what} did not happen within 5 s`);
+		}
+		const queued = async (): Promise<number> => {
+			const res = await h.app.inject({ method: 'GET', url: '/metrics' });
+			return Number(/^harness_turns_queued (\d+)$/m.exec(res.body)?.[1]);
+		};
+
+		it('makes the search wait, then reads the time again once the sentence is read, so that nothing is in the past', async () => {
+			let release: () => void = () => undefined;
+			const held = new Promise<void>((resolve) => (release = resolve));
+			// Monday 6 January 2031, 09:59 in Paris: the next slot is at 10:00, then at 10:30
+			clockNow = new Date('2031-01-06T09:59:00+01:00');
+			const entered: string[] = [];
+			h.apisix.llm.script = (request) => {
+				entered.push(JSON.stringify(request.tools ?? []).includes(SET_RULES) ? 'rules' : 'turn');
+				if (JSON.stringify(request.tools ?? []).includes(SET_RULES)) {
+					// The model has read the sentence a few minutes later
+					clockNow = new Date('2031-01-06T10:01:00+01:00');
+					return reads({ durationMinutes: 30 });
+				}
+				return { content: 'done', hold: held };
+			};
+			const token = await h.issuer.mint({ sub: ALICE });
+			const chat = h.app.inject({
+				method: 'POST',
+				url: '/v1/chat',
+				headers: { authorization: `Bearer ${token}` },
+				payload: { message: 'a long one' }
+			});
+			try {
+				await waitUntil('the turn reaching the model', () => entered.length === 1);
+				let settled = false;
+				const search = send(body(withMessage)).then((res) => {
+					settled = true;
+					return res;
+				});
+				await waitUntil('the search waiting for the turn', async () => (await queued()) === 1);
+				expect(settled, 'the search answered while the turn was running').toBe(false);
+				expect(entered, 'the model was asked while the turn was running').toEqual(['turn']);
+
+				release();
+				const res = await search;
+				expect(res.statusCode).toBe(200);
+				expect(utc(res.json() as Answer)[0]).toBe('2031-01-06T09:30:00.000Z');
+			} finally {
+				release();
+				expect((await chat).statusCode).toBe(200);
+			}
+		});
+	});
+
+	describe('what the model is shown to read', () => {
+		// The days of the horizon: Monday 6 January 2031 to Friday the 17th, Paris
+		const horizon = { start: '2031-01-06', end: '2031-01-17' };
+		const period = { start: '2031-01-07', end: '2031-01-14' };
+		const weekday = (day: string): string =>
+			new Intl.DateTimeFormat('en-US', { weekday: 'long', timeZone: 'UTC' }).format(
+				new Date(`${day}T12:00:00Z`)
+			);
+		const days = (): string[] => {
+			const list: string[] = [];
+			for (let t = Date.parse(horizon.start); t <= Date.parse(horizon.end); t += 86_400_000) {
+				list.push(new Date(t).toISOString().slice(0, 10));
+			}
+			return list;
+		};
+
+		async function readPrompt(): Promise<{ all: string; system: string }> {
+			await send(body({ ...withMessage, horizon, period }));
+			expect(h.apisix.llm.calls).toHaveLength(1);
+			const messages = h.apisix.llm.calls[0]?.request.messages ?? [];
+			return {
+				all: messages.map((m) => m.content ?? '').join('\n'),
+				system: messages
+					.filter((m) => m.role === 'system')
+					.map((m) => m.content ?? '')
+					.join('\n')
+			};
+		}
+
+		it("says today's date, as it is in the time zone of the search, with its day of the week", async () => {
+			const { all } = await readPrompt();
+			// 2031-01-04 is a Saturday in Paris, when it is still Friday the 3rd in UTC
+			expect(all).toMatch(/2031-01-04[^\n\d]{0,25}saturday|saturday[^\n\d]{0,25}2031-01-04/i);
+		});
+
+		it('says the time zone', async () => {
+			expect((await readPrompt()).all).toContain('Europe/Paris');
+		});
+
+		it('says the horizon, from its first day to its last', async () => {
+			expect((await readPrompt()).all).toMatch(/2031-01-06[^\d]{1,30}2031-01-17/);
+		});
+
+		it('says the period searched, from its first day to its last', async () => {
+			expect((await readPrompt()).all).toMatch(/2031-01-07[^\d]{1,30}2031-01-14/);
+		});
+
+		it('lists every day of the horizon with its day of the week, so that the model counts none', async () => {
+			const { all } = await readPrompt();
+			for (const day of days()) {
+				const name = weekday(day);
+				expect(all, `${day} with ${name}`).toMatch(
+					new RegExp(`${day}[^\\n\\d]{0,25}${name}|${name}[^\\n\\d]{0,25}${day}`, 'i')
+				);
+			}
+		});
+
+		it('gives each person by id, with the name that goes with it', async () => {
+			const { all } = await readPrompt();
+			const ids = [ME, ANA, BOB];
+			for (const [i, id] of ids.entries()) {
+				const name = NAMES[i] ?? '';
+				expect(all, `${id} and ${name}`).toMatch(
+					new RegExp(`${id}[^\\n]{0,60}${name}|${name}[^\\n]{0,60}${id}`)
+				);
+			}
+		});
+
+		it('tells the model to resolve relative days from the period searched, not from today', async () => {
+			const { system } = await readPrompt();
+			const sentences = system.split(/(?<=[.!?])\s+/);
+			expect(
+				sentences.some(
+					(s) =>
+						/relative|next week|following week/i.test(s) &&
+						/period/i.test(s) &&
+						/today/i.test(s) &&
+						/\b(not|never|instead of|rather than|than)\b/i.test(s)
+				),
+				system
+			).toBe(true);
+		});
+	});
+});
+
+describe('the model call of the search, as the code makes it', () => {
+	const request = meetingSlotsSchema.parse(body({ message: SENTENCE }));
+	const completion = (over: Partial<LlmCompletion> = {}): LlmCompletion => ({
+		content: null,
+		reasoning: null,
+		toolCalls: [],
+		finishReason: 'stop',
+		usage: null,
+		durationMs: 1,
+		...over
+	});
+
+	it('gives the model 15 seconds, no more', async () => {
+		const seen: { timeoutMs?: number }[] = [];
+		const llm: LlmClient = {
+			model: 'fake',
+			maxTokens: 8192,
+			complete: (_messages, _tools, options) => {
+				seen.push(options ?? {});
+				return Promise.resolve(completion());
+			}
+		};
+		await readMeetingRules(llm, request, SENTENCE, new Date('2031-01-03T12:00:00Z'));
+		expect(seen).toHaveLength(1);
+		expect(seen[0]?.timeoutMs).toBe(15_000);
+	});
+
+	it("lets an error that is not the model's through, as it is", async () => {
+		const llm: LlmClient = {
+			model: 'fake',
+			maxTokens: 8192,
+			complete: () => Promise.reject(new TypeError('not the model'))
+		};
+		await expect(
+			readMeetingRules(llm, request, SENTENCE, new Date('2031-01-03T12:00:00Z'))
+		).rejects.toBeInstanceOf(TypeError);
 	});
 });

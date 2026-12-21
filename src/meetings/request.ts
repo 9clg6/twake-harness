@@ -33,7 +33,7 @@ const rules = z.strictObject({
 // and what the harness may read of the rest, a sentence and the names shown
 export const meetingSlotsSchema = z
 	.strictObject({
-		message: z.string().min(1).max(500).nullable(),
+		message: z.string().trim().min(1).max(500).nullable(),
 		timeZone: z
 			.string()
 			.refine((zone) => findTimeZone(zone) !== null)
