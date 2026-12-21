@@ -55,9 +55,11 @@ import {
 	sortRequest
 } from './verify.js';
 import {
+	askedAnswer,
 	comesFromOthers,
 	runTool,
 	toolCallStatus,
+	type AskedQuestion,
 	type ToolCallStatus,
 	type ToolContext,
 	type ToolRegistry,
@@ -162,6 +164,8 @@ export interface TurnOutput {
 	readonly request?: OwnerRequest;
 	// The brief the owner asked for, when the turn ended on it
 	readonly brief?: TurnBrief;
+	// The question the turn ended on, when it ended on one of the assistant's own
+	readonly asked?: { readonly text: string; readonly options: readonly string[] };
 	// The turn reached one of its limits before it answered: there is more to do
 	readonly atLimit?: true;
 }
@@ -430,7 +434,10 @@ const TurnState = Annotation.Root({
 	atLimit: Annotation<boolean>(),
 	pendingCallId: Annotation<string | undefined>(),
 	request: Annotation<OwnerRequest | undefined>(),
-	brief: Annotation<TurnBrief | undefined>()
+	brief: Annotation<TurnBrief | undefined>(),
+	// The question of the assistant the turn ended on: its words are written to the owner by
+	// the report, after what was found has been checked
+	asking: Annotation<AskedQuestion | undefined>()
 });
 
 type TurnStep = typeof TurnState.State;
@@ -828,6 +835,12 @@ export async function runTurn(deps: TurnDeps, input: TurnInput): Promise<TurnOut
 			if (outcome.final !== undefined) {
 				// The calls the model made after this one never run
 				messages.push(...skippedAnswers(calls.slice(index + 1), NOT_RUN));
+				if (outcome.asked !== undefined) {
+					// What was found is checked as an answer is; the report then writes the whole
+					// message to the conversation, once
+					const found = outcome.asked.found ?? null;
+					return { ...kept(), answer: found ?? '', draft: found, asking: outcome.asked };
+				}
 				// The conversation keeps a request as the model may read it: without what an application
 				// said of the call, which only its owner reads
 				messages.push({
@@ -1115,7 +1128,11 @@ export async function runTurn(deps: TurnDeps, input: TurnInput): Promise<TurnOut
 		]
 			.filter((part) => part.length > 0)
 			.join('\n\n');
-		return { answer: words, messages: [{ role: 'assistant', content: words }] };
+		const answer =
+			state.asking === undefined
+				? words
+				: askedAnswer(words, state.asking.text, state.asking.options);
+		return { answer, messages: [{ role: 'assistant', content: answer }] };
 	}
 
 	// The step where the model thinks, in this turn; a turn that spent its tokens has no call left
@@ -1169,8 +1186,17 @@ export async function runTurn(deps: TurnDeps, input: TurnInput): Promise<TurnOut
 		// What a call answered returns to the turn's own lane
 		.addConditionalEdges(
 			'tools',
-			(state) => (state.answer !== null ? END : state.notRun > 0 ? 'wrapUp' : thinker(state)),
-			[...THINKERS, 'wrapUp', END]
+			(state) =>
+				state.asking !== undefined
+					? state.draft === null
+						? 'report'
+						: 'ground'
+					: state.answer !== null
+						? END
+						: state.notRun > 0
+							? 'wrapUp'
+							: thinker(state),
+			[...THINKERS, 'wrapUp', 'ground', 'report', END]
 		)
 		.addEdge('ground', 'verify')
 		.addEdge('verify', 'report')
@@ -1224,7 +1250,8 @@ export async function runTurn(deps: TurnDeps, input: TurnInput): Promise<TurnOut
 			atLimit: false,
 			pendingCallId: undefined,
 			request: undefined,
-			brief: undefined
+			brief: undefined,
+			asking: undefined
 		},
 		// Every model answer that calls tools runs at least one of them, so the limit of tool calls
 		// bounds the walk: two steps for each, and those of the sorting, the plan, the answer past
@@ -1251,6 +1278,9 @@ export async function runTurn(deps: TurnDeps, input: TurnInput): Promise<TurnOut
 		...(end.pendingCallId === undefined ? {} : { pendingCallId: end.pendingCallId }),
 		...(end.request === undefined ? {} : { request: end.request }),
 		...(end.brief === undefined ? {} : { brief: end.brief }),
+		...(end.asking === undefined
+			? {}
+			: { asked: { text: end.asking.text, options: end.asking.options } }),
 		...(end.atLimit ? { atLimit: true as const } : {})
 	};
 }

@@ -54,6 +54,24 @@ export interface ToolOutcome {
 	readonly request?: OwnerRequest;
 	// The brief the turn ends on, when `final` is the brief the owner asked for
 	readonly brief?: TurnBrief;
+	// The question the turn ends on, in its parts, when `final` is its plain text
+	readonly asked?: AskedQuestion;
+}
+
+// A question of the assistant to its owner, as the client shows it: the choices are buttons, and
+// `found` is what the assistant found before it asked. This is not the harness's `Question`
+// about a frozen call.
+export interface AskedQuestion {
+	readonly text: string;
+	readonly options: readonly string[];
+	readonly found?: string;
+}
+
+// What a room, which shows the answer alone, reads of a turn that ended on a question: what was
+// found, the question, then one line for each choice
+export function askedAnswer(found: string, text: string, options: readonly string[]): string {
+	const asked = [text, ...options.map((option) => `- ${option}`)].join('\n');
+	return found.length === 0 ? asked : `${found}\n\n${asked}`;
 }
 
 // A brief a turn ends on: the date it is of, and its HTML, which the harness laid out
@@ -229,30 +247,66 @@ export async function runTool(
 	return tool.run(args, context);
 }
 
-const clarifyArgs = z.object({ question: z.string().min(1) });
+const OPTION_MAX_LENGTH = 80;
 
-// Asking the user a question ends the turn: the question is the answer.
+const clarifyArgs = z.object({
+	question: z.string().min(1),
+	options: z
+		.array(z.string().min(1).max(OPTION_MAX_LENGTH))
+		.min(2)
+		.max(4)
+		.refine((options) => new Set(options).size === options.length)
+		.optional(),
+	found: z.string().min(1).optional()
+});
+
+// Asking the user a question ends the turn: the question is the answer, beside what was found.
 export const clarifyTool: Tool = {
 	definition: {
 		type: 'function',
 		function: {
 			name: 'clarify',
 			description:
-				'Ask the user one short question when the request is ambiguous and you cannot proceed without the answer.',
+				'Ask the user one question; the turn ends on it. Ask one question at a time, and only when the answer would change the result: when the request is clear, do not ask. For a read, first do the most likely one, then ask with what you found in `found`. For a write whose target or content is ambiguous, ask before doing it.',
 			parameters: {
 				type: 'object',
-				properties: { question: { type: 'string', description: 'The question to ask' } },
+				properties: {
+					question: { type: 'string', description: 'The question to ask' },
+					options: {
+						type: 'array',
+						items: { type: 'string', minLength: 1, maxLength: OPTION_MAX_LENGTH },
+						minItems: 2,
+						maxItems: 4,
+						uniqueItems: true,
+						description: 'The choices offered to the user, when the answer is one of a few'
+					},
+					found: {
+						type: 'string',
+						description: 'What you found so far, which the user reads before the question'
+					}
+				},
 				required: ['question'],
 				additionalProperties: false
 			}
 		}
 	},
-	argumentKeys: ['question'],
+	argumentKeys: ['question', 'options', 'found'],
 	requiredAction: null,
 	run: async (args) => {
 		const parsed = clarifyArgs.safeParse(args);
-		if (!parsed.success) return { result: { error: 'question is required' } };
-		return { result: { asked: true }, final: parsed.data.question };
+		if (!parsed.success) {
+			return {
+				result: {
+					error: `question is required; options, when given, are 2 to 4 distinct non-empty strings of at most ${OPTION_MAX_LENGTH} characters; found, when given, is not empty`
+				}
+			};
+		}
+		const { question: text, options = [], found } = parsed.data;
+		return {
+			result: { asked: true },
+			final: askedAnswer(found ?? '', text, options),
+			asked: { text, options, ...(found === undefined ? {} : { found }) }
+		};
 	}
 };
 
