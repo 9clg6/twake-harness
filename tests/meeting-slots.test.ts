@@ -90,7 +90,9 @@ describe('POST /v1/meeting-slots', () => {
 				AUTH_CLIENT_AUDIENCES: CALENDAR,
 				CORS_ALLOWED_ORIGINS: ORIGIN,
 				// The strictest level: what the harness keeps for troubleshooting must not hold these texts
-				LOG_LEVEL: 'debug'
+				LOG_LEVEL: 'debug',
+				// This describe asks far more than the default 10 turns a minute as one owner
+				ADMISSION_USER_PER_MINUTE: '1000'
 			}
 		});
 	});
@@ -227,6 +229,13 @@ describe('POST /v1/meeting-slots', () => {
 			expect(modelCalls()).toHaveLength(0);
 		});
 
+		it('accepts an excluded day outside the horizon, and it changes nothing', async () => {
+			const plain = await ask();
+			const res = await post(body({ rules: { ...RULES, excludedDays: ['2030-12-25'] } }));
+			expect(res.status).toBe(200);
+			expect(utc(res.json as Answer)).toEqual(utc(plain));
+		});
+
 		it('refuses a body that is no object', async () => {
 			expect((await post([])).status).toBe(400);
 			expect((await post({})).status).toBe(400);
@@ -299,12 +308,31 @@ describe('POST /v1/meeting-slots', () => {
 			['a day outside the horizon', { excludedDays: ['2030-12-25'] }],
 			['a duration under 15 minutes', { durationMinutes: 14 }],
 			['a duration over 480 minutes', { durationMinutes: 481 }],
-			['a period outside the horizon', { period: { start: '2031-02-03', end: '2031-02-04' } }]
-		])('ignores %s in what the model reads', async (_, invalid) => {
+			['a period outside the horizon', { period: { start: '2031-02-03', end: '2031-02-04' } }],
+			['a reversed period', { period: { start: '2031-01-09', end: '2031-01-07' } }]
+		])('ignores %s in what the model reads, and says it understood nothing', async (_, invalid) => {
 			h.apisix.llm.script = () => reads(invalid);
 			const answer = await ask({ ...withMessage, rules: { ...RULES, optional: [ANA] } });
 			expect(answer.rules).toEqual({ ...RULES, optional: [ANA] });
 			expect(answer.period).toEqual(PERIOD);
+			expect(answer.understood).toBe(false);
+		});
+
+		it('says it understood nothing, keeps the rules and answers 200, when the arguments are not JSON', async () => {
+			h.apisix.llm.script = () => ({
+				toolCalls: [
+					{
+						id: 'rules_1',
+						type: 'function',
+						function: { name: SET_RULES, arguments: '{"durationMinutes": 60, "dayP' }
+					}
+				]
+			});
+			const answer = await ask(withMessage);
+			expect(answer.understood).toBe(false);
+			expect(answer.rules).toEqual(RULES);
+			expect(answer.period).toEqual(PERIOD);
+			expect(answer.slots).toHaveLength(3);
 		});
 
 		it('keeps what the model read well when it read something else wrongly', async () => {
