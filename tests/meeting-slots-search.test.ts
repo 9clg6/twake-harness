@@ -583,7 +583,10 @@ describe('a busy range whose end comes before its start', () => {
 // it. So it runs in a process of its own that the test kills, whatever happens.
 describe('a period on the last day the calendar can write', () => {
 	const SLOTS = fileURLToPath(new URL('../src/meetings/slots.ts', import.meta.url));
-	const LIMIT_MS = 8000;
+	// The clock of the search starts once the process has loaded the code: on a loaded machine the
+	// start alone may take long, and a loop that never ends is killed a few seconds after it began
+	const START_MS = 60_000;
+	const SEARCH_MS = 5000;
 	const children: ChildProcess[] = [];
 	afterEach(() => {
 		for (const child of children.splice(0)) child.kill('SIGKILL');
@@ -597,6 +600,7 @@ describe('a period on the last day the calendar can write', () => {
 			const { findMeetingSlots } = await import(${JSON.stringify(SLOTS)});
 			const me = { id: 'me', name: 'Me', self: true, busy: ${JSON.stringify(selfBusy)} };
 			const ana = { id: 'ana', name: 'Ana', self: false, busy: [] };
+			console.log('ready');
 			const found = findMeetingSlots({
 				timeZone: 'Europe/Paris',
 				period: ${JSON.stringify(period)},
@@ -613,12 +617,20 @@ describe('a period on the last day the calendar can write', () => {
 		);
 		children.push(child);
 		let out = '';
-		child.stdout.on('data', (chunk: Buffer) => (out += chunk.toString('utf8')));
 		return new Promise((resolve) => {
-			const timer = setTimeout(() => {
+			const kill = (): void => {
 				child.kill('SIGKILL');
 				resolve({ exited: false, out });
-			}, LIMIT_MS);
+			};
+			let timer = setTimeout(kill, START_MS);
+			child.stdout.on('data', (chunk: Buffer) => {
+				const text = chunk.toString('utf8');
+				if (text.startsWith('ready')) {
+					clearTimeout(timer);
+					timer = setTimeout(kill, SEARCH_MS);
+				}
+				out += text.replace(/^ready\n/, '');
+			});
 			child.on('exit', () => {
 				clearTimeout(timer);
 				resolve({ exited: true, out });

@@ -599,6 +599,16 @@ describe('POST /v1/meeting-slots, the review of the harness', () => {
 			expect(res.json()).toEqual({ error: 'model unavailable' });
 		});
 
+		it('is a 503 as well when it ran out of tokens in the middle of a tool call, whose arguments are cut', async () => {
+			h.apisix.llm.script = () => ({
+				...reads({ durationMinutes: 45 }),
+				finishReason: 'length'
+			});
+			const res = await send(body(withMessage));
+			expect(res.statusCode).toBe(503);
+			expect(res.json()).toEqual({ error: 'model unavailable' });
+		});
+
 		it('still has its tokens counted in the day of the owner', async () => {
 			const before = await spent(ALICE);
 			h.apisix.llm.script = () => ({

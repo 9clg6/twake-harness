@@ -52,7 +52,8 @@ export interface Found {
 
 const MAX_SLOTS = 3;
 const MINUTE_MS = 60_000;
-// A slot starts on the hour or the half hour, in working hours, and never over the lunch break
+// A slot starts on the hour or the half hour, in working hours, and runs over the lunch break only
+// when it is too long for either side of it
 const STEP = 30;
 const DAY_START = 9 * 60;
 const DAY_END = 18 * 60;
@@ -133,7 +134,7 @@ function byRank(a: Candidate, b: Candidate): number {
 	return a.start - b.start;
 }
 
-const isWorkday = (day: string): boolean => !['saturday', 'sunday'].includes(weekdayOf(day));
+export const isWorkday = (day: string): boolean => !['saturday', 'sunday'].includes(weekdayOf(day));
 
 // Every slot of the period that the person who asks can attend, from the present on, in the order
 // of the days and of the hours
