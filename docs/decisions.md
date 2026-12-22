@@ -45,3 +45,10 @@ Categories: UX, UI, Product, Architecture, Infra, Tech.
 - Decided by: agent (session on Twake Mail's assistant bar), to be confirmed by the harness maintainers.
 - Why: A client has its own client id, so its token carries an audience the harness refused, and the owner's conversation was open to the platform's token alone. Reusing the one audience would let Mail's token reach every route; a list on four routes lets it hold the conversation and nothing else, as the answer audiences do for the yes and the no. The subject is the owner's identity everywhere in the harness (`src/principals/identity.ts`), so a client of the same OIDC provider reaches the same owner only if the provider gives one `sub` to a person across its clients: the deployment must check it. A browser sends a preflight without the gateway's secret, and the harness has no CORS of its own, hence the option: a gateway that already answers CORS leaves it empty.
 - Scope: `src/app.ts`, `src/config.ts`, the chart (`config.authClientAudiences`, `config.corsAllowedOrigins`), `docs/configuration.md`, `README.md`, `tests/audience.test.ts`, `tests/cors.test.ts`.
+
+## 2026-12-22, [Product] The reason of a refused suggestion is kept whether or not the statistics are on
+
+- Decision: The reason an owner gives when they refuse a suggestion is kept on its row whatever `STATISTICS_ENABLED`, and goes with the row. The probability of the sorting is kept there too. The daily statistics are unchanged: nothing is counted for them while off.
+- Decided by: agent (session on the harness metrics), to be confirmed by the harness maintainers.
+- Why: `harness_suggestions_closed_total` counts how suggestions end in every deployment, and without the reason a refusal for another time or as not useful would show as a plain one.
+- Scope: `src/app.ts`, `src/suggestions/`, `migrations/0108_suggestion_probability.sql`, `docs/architecture.md`.

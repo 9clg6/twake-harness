@@ -80,6 +80,7 @@ import { receiptsOf } from './receipts.js';
 import { makeAppserviceStorage } from './storage.js';
 import type { ReadingAssistant, Subscriber } from './subscribers.js';
 import { makeDecisionModel } from '../suggestions/sort.js';
+import { makeMetrics } from '../metrics/metrics.js';
 import { makeSuggestionIntake } from '../suggestions/intake.js';
 import { listenerUserId, makeChannelListener } from '../suggestions/listener.js';
 
@@ -473,6 +474,7 @@ export async function startMatrixRole(options: MatrixRoleOptions): Promise<Matri
 	const rejections = installRejectionGuard(log);
 	// What this role counts of consent: the owners' answers, and the requests closed unanswered
 	const consentMetrics = makeConsentMetrics();
+	const metrics = makeMetrics();
 	appservice.expressAppInstance.get('/metrics', (_req, res) => {
 		res
 			.type('text/plain; version=0.0.4')
@@ -481,6 +483,7 @@ export async function startMatrixRole(options: MatrixRoleOptions): Promise<Matri
 					'# TYPE harness_unhandled_rejections_total counter',
 					`harness_unhandled_rejections_total ${rejections.count}`,
 					...consentMetrics.exposition(),
+					...metrics.exposition(),
 					''
 				].join('\n')
 			);
@@ -550,7 +553,7 @@ export async function startMatrixRole(options: MatrixRoleOptions): Promise<Matri
 		log,
 		...(config.llm.decisionModel.length === 0
 			? {}
-			: { llm: makeDecisionModel(config.llm.route, config.llm.decisionModel) }),
+			: { llm: makeDecisionModel(config.llm.route, config.llm.decisionModel, metrics) }),
 		now: () => clock.now().getTime()
 	});
 
@@ -2006,6 +2009,7 @@ export async function startMatrixRole(options: MatrixRoleOptions): Promise<Matri
 	const sender: JobWorker = startJobWorker({
 		db,
 		log,
+		metrics,
 		kinds: ['send', 'recover', 'progress', 'prepare', 'name', 'revoke'],
 		...(options.pollIntervalMs === undefined ? {} : { pollIntervalMs: options.pollIntervalMs }),
 		...(options.retryDelaysMs === undefined ? {} : { retryDelaysMs: options.retryDelaysMs }),
@@ -2080,7 +2084,15 @@ export async function startMatrixRole(options: MatrixRoleOptions): Promise<Matri
 				markBrief(markQuestion(content, questionMarker), brief),
 				`send:${job.id}`
 			);
-			log.info({ roomId: job.payload.roomId, asUserId: job.payload.asUserId }, 'answer sent');
+			const { replyTo } = job.payload;
+			log.info(
+				{
+					roomId: job.payload.roomId,
+					asUserId: job.payload.asUserId,
+					...(replyTo === undefined ? {} : { replyTo })
+				},
+				'answer sent'
+			);
 			if (request !== undefined) {
 				const requestRoom = {
 					roomId: job.payload.roomId,

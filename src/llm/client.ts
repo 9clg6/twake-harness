@@ -1,5 +1,7 @@
 import { z } from 'zod';
 
+import type { Metrics } from '../metrics/metrics.js';
+
 export type LlmRole = 'system' | 'user' | 'assistant' | 'tool';
 
 export interface LlmToolCall {
@@ -69,6 +71,8 @@ export interface Attribution {
 	readonly serviceDetail: string;
 	// Whether a person's action started the call, or the harness did on its own
 	readonly initiator: 'user' | 'system';
+	// What links the call, in the gateway's logs, to its turn, brief, suggestion or sorting
+	readonly correlationId?: string | undefined;
 }
 
 // Where the calls of a model go, and how the gateway there knows the harness
@@ -96,6 +100,8 @@ export interface LlmModelOptions {
 	// Where every call that failed is logged, with its kind and how long it took: one line for
 	// every caller, so that the calls that timed out are counted against those that answered
 	readonly log?: { warn(fields: Record<string, unknown>, msg: string): void };
+	// Where every call is timed, and its tokens counted
+	readonly metrics?: Metrics;
 }
 
 // What went wrong with a call: it ran past timeoutMs, the gateway answered an HTTP error, the
@@ -185,7 +191,15 @@ export function makeLlmModel(options: LlmModelOptions): LlmModel {
 				const named = wire.identify(attribution);
 				const body = { ...requestOf(options, messages, tools, callOptions), ...named.body };
 				const started = performance.now();
-				const failed = failureOf(options.log, body.model, started);
+				const observe: Observe = (outcome, durationMs, usage = null) =>
+					options.metrics?.modelCall({
+						model: body.model,
+						feature: attribution.serviceDetail,
+						outcome,
+						durationMs,
+						usage
+					});
+				const failed = failureOf(options.log, body.model, started, observe);
 				let response: Response;
 				try {
 					response = await fetchImpl(wire.endpoint, {
@@ -222,6 +236,7 @@ export function makeLlmModel(options: LlmModelOptions): LlmModel {
 				}
 				const read = readCompletion(answer, Math.round(performance.now() - started));
 				if (typeof read === 'string') throw failed(read, { kind: 'answer' });
+				observe('ok', read.durationMs, read.usage);
 				return read;
 			}
 		})
@@ -258,11 +273,16 @@ function wireOf(route: LlmRoute): Wire {
 	return {
 		endpoint: new URL('v1/chat/completions', root),
 		// The gateway checks none of it, it trusts the key
-		identify: ({ user, serviceDetail, initiator }) => {
+		identify: ({ user, serviceDetail, initiator, correlationId }) => {
 			// The user a header can carry goes in it, and the one it cannot, in the body
 			const inHeader = user !== null && FIT_FOR_A_HEADER.test(user) ? user : null;
+			const correlated = correlationId !== undefined && FIT_FOR_A_HEADER.test(correlationId);
 			return {
-				headers: inHeader === null ? headers : { ...headers, [CUSTOMER_ID_HEADER]: inHeader },
+				headers: {
+					...headers,
+					...(inHeader === null ? {} : { [CUSTOMER_ID_HEADER]: inHeader }),
+					...(correlated ? { 'x-correlation-id': correlationId } : {})
+				},
 				body: {
 					...(user !== null && inHeader === null ? { user } : {}),
 					metadata: { service_detail: serviceDetail, initiator }
@@ -296,10 +316,17 @@ function requestOf(
 // A call that gave no answer, whatever went wrong between the harness and the model's reply: what
 // the callers that go on without a model that failed catch, so that they fail on a bug alone.
 // Logged once for every caller, with how long the call took.
+type Observe = (
+	outcome: 'ok' | LlmFailureKind,
+	durationMs: number,
+	usage?: LlmUsage | null
+) => void;
+
 function failureOf(
 	log: LlmModelOptions['log'],
-	model: unknown,
-	started: number
+	model: string,
+	started: number,
+	observe: Observe
 ): (what: string, failure: Omit<LlmFailure, 'durationMs'> & { message?: string }) => LlmError {
 	return (what, failure) => {
 		const durationMs = Math.round(performance.now() - started);
@@ -307,6 +334,7 @@ function failureOf(
 			{ model, kind: failure.kind, status: failure.status, durationMs },
 			'model call failed'
 		);
+		observe(failure.kind, durationMs);
 		const detail = failure.message === undefined ? '' : `: ${failure.message}`;
 		return new LlmError(`${what}${detail}`, { ...failure, durationMs });
 	};

@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { FastifyBaseLogger } from 'fastify';
 
 import type { Db } from '../db/client.js';
+import type { Metrics } from '../metrics/metrics.js';
 import {
 	claimJob,
 	completeJob,
@@ -34,6 +35,8 @@ export interface JobWorkerOptions {
 	// whether or not the handler got that far
 	readonly failedForGood?: (job: Job) => Promise<void>;
 	readonly log: FastifyBaseLogger;
+	// Where the waits of its jobs and those that failed for good are counted
+	readonly metrics?: Metrics;
 	readonly pollIntervalMs?: number;
 	// How long a job that failed waits before each of its next tries, by kind, over the queue's: a
 	// test makes a revocation's short
@@ -121,6 +124,7 @@ export function startJobWorker(options: JobWorkerOptions): JobWorker {
 				}
 				return false;
 			});
+			if (forGood) options.metrics?.jobFailed(job.kind);
 			if (forGood && options.failedForGood !== undefined) {
 				await options
 					.failedForGood(job)
@@ -145,6 +149,7 @@ export function startJobWorker(options: JobWorkerOptions): JobWorker {
 				// answers to the run that let it go
 				const job = await claimJob(options.db, options.kinds, `${workerId}:${randomUUID()}`);
 				if (job === null) break;
+				options.metrics?.jobWaited(job.kind, job.waitedMs);
 				running += 1;
 				const task = runOne(job).finally(() => {
 					running -= 1;
