@@ -153,6 +153,14 @@ jobs:
           printf 'config:\n  turnStatusDelayMs: 5000\n' > /tmp/status.yaml
           helm template agent-matrix charts/twake-harness --set role=matrix --set config.matrixServerName=example.org --set config.authJwksUrl=https://example/jwks --set config.authIssuer=x --set config.authAudience=y --set secretEnv.DATABASE_URL=postgres://x --set config.apisixBaseUrl=http://apisix --set secretEnv.APISIX_CONSUMER_KEY=k --set secretEnv.MATRIX_HS_TOKEN=h -f /tmp/status.yaml > /tmp/status-rendered.yaml
           grep -A1 TURN_STATUS_DELAY_MS /tmp/status-rendered.yaml | grep -q '"5000"'
+      # No scrape unless asked for, and then by the Prometheus pods of the namespace named alone
+      - run: |
+          helm template agent-harness charts/twake-harness --set config.authJwksUrl=https://example/jwks --set config.authIssuer=x --set config.authAudience=y --set secretEnv.DATABASE_URL=postgres://x --set config.apisixBaseUrl=http://example/ > /tmp/scrape-default.yaml
+          if grep -qE 'PodMonitor|name: prometheus' /tmp/scrape-default.yaml; then exit 1; fi
+          helm template agent-harness charts/twake-harness --set config.authJwksUrl=https://example/jwks --set config.authIssuer=x --set config.authAudience=y --set secretEnv.DATABASE_URL=postgres://x --set config.apisixBaseUrl=http://example/ --set podMonitor.enabled=true --set podMonitor.labels.release=obs-stack --set networkPolicy.prometheusNamespace=infra > /tmp/scrape-rendered.yaml
+          kubeconform -strict -ignore-missing-schemas -summary /tmp/scrape-rendered.yaml
+          grep -q 'release: obs-stack' /tmp/scrape-rendered.yaml
+          grep -A4 'kubernetes.io/metadata.name: infra' /tmp/scrape-rendered.yaml | grep -q 'app.kubernetes.io/name: prometheus'
       # ADMISSION_* are rendered only when their config.admission* value is set, and as integers:
       # 0 counts, and a large value from a values file comes out whole instead of as 1e+06.
       # CHAT_RESERVE, a share, is rendered only when config.chatReserve is set, as given: 0 counts
