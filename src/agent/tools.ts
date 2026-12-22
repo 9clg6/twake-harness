@@ -273,7 +273,7 @@ export const clarifyTool: Tool = {
 		function: {
 			name: 'clarify',
 			description:
-				'Ask the user one question; the turn ends on it. Ask one question at a time, and only when the answer would change the result: when the request is clear, do not ask. For a read, first do the most likely one, then ask with what you found in `found`. For a write whose target or content is ambiguous, ask before doing it. Never ask for permission to do what the user asked for, here or in your answer: do it, to the last step your tools allow; they are asked to confirm when it needs their yes.',
+				'Ask the user one question; the turn ends on it. This is the only way to ask: a question left in your answer gives them no choices to pick. Ask one question at a time, and only when the answer would change the result: when the request is clear, do not ask. When several things fit what they asked for, such as two people of that name or two files on that subject, and which one it is matters, do not settle it for them; when either would do, as with two messages of one thread, take the latest. For a read, do the most likely one, then call this with what you read in `found` and each candidate in `options`, where you would otherwise write that there is another one and to tell you if they meant it. For a write whose target or content is ambiguous, a draft included, ask before doing it. Never ask for permission to do what the user asked for, nor whether what you wrote suits them, here or in your answer: do it, to the last step your tools allow; they are asked to confirm when it needs their yes.',
 			parameters: {
 				type: 'object',
 				properties: {
