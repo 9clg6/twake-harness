@@ -52,21 +52,23 @@ Reply with JSON only: {"claims":[numbers of the sentences that are false claims]
 	];
 }
 
-// The sentences a check named, by their place in the answer; a reply that is not what was asked
-// for names none, so that a check that fails never changes an answer
-export function readClaims(reply: string | null, count: number): readonly number[] {
+// The sentences a check named, by their place in the answer; null for a reply that is not what was
+// asked for, among them a list that names none of the answer's sentences: something was found that
+// cannot be placed, which is not the same as nothing found
+export function readClaims(reply: string | null, count: number): readonly number[] | null {
 	const json = /\{[\s\S]*\}/.exec(reply ?? '')?.[0];
-	if (json === undefined) return [];
+	if (json === undefined) return null;
 	try {
 		const parsed: unknown = JSON.parse(json);
-		if (typeof parsed !== 'object' || parsed === null || !('claims' in parsed)) return [];
+		if (typeof parsed !== 'object' || parsed === null || !('claims' in parsed)) return null;
 		const { claims } = parsed;
-		if (!Array.isArray(claims)) return [];
-		return claims.filter(
+		if (!Array.isArray(claims)) return null;
+		const placed = claims.filter(
 			(n): n is number => typeof n === 'number' && Number.isInteger(n) && n >= 1 && n <= count
 		);
+		return claims.length > 0 && placed.length === 0 ? null : placed;
 	} catch {
-		return [];
+		return null;
 	}
 }
 
