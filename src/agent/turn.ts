@@ -898,7 +898,7 @@ export async function runTurn(deps: TurnDeps, input: TurnInput): Promise<TurnOut
 				{ model: guard.checkModel }
 			);
 			spend(deps.log, state.iteration, checked, spent);
-			const claims = readClaims(checked.content, sentences.length);
+			const claims = readClaims(checked.content, sentences.length) ?? [];
 			deps.log.info(
 				{ sentences: sentences.length, claims: claims.length, durationMs: checked.durationMs },
 				'answer checked'
@@ -939,7 +939,8 @@ export async function runTurn(deps: TurnDeps, input: TurnInput): Promise<TurnOut
 		const results = withoutRoutePlans(state.messages)
 			.filter((said) => said.role === 'tool')
 			.map((said) => `[result of ${said.name ?? 'a tool'}] ${said.content ?? ''}`);
-		let claimed: readonly number[] = [];
+		// The sentences the check named, or why there is no count of them
+		let found: readonly number[] | 'failed' | 'unreadable' | 'skipped' = 'skipped';
 		if (results.length > 0) {
 			const asked = seen.filter((said) => said.role === 'user').at(-1)?.content ?? '';
 			try {
@@ -956,18 +957,21 @@ export async function runTurn(deps: TurnDeps, input: TurnInput): Promise<TurnOut
 					{ model: grounding.checkModel }
 				);
 				spend(deps.log, state.iteration, checked, spent);
-				claimed = readClaims(checked.content, sentences.length);
+				found = readClaims(checked.content, sentences.length) ?? 'unreadable';
 			} catch (err: unknown) {
 				if (!(err instanceof LlmError)) throw err;
 				deps.log.warn({ err }, 'answer not checked for grounding');
+				found = 'failed';
 			}
 		}
+		const claimed = typeof found === 'string' ? [] : found;
 		deps.log.info(
 			{
+				status: typeof found === 'string' ? found : 'checked',
 				keys: keysOf(words).length,
 				unfoundedKeys: keys.length,
 				sentences: sentences.length,
-				claims: claimed.length,
+				claims: typeof found === 'string' ? null : found.length,
 				durationMs: Math.round(performance.now() - started)
 			},
 			'answer grounded'
