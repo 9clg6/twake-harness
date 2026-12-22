@@ -42,7 +42,7 @@ config:
   # calls, and on no other route; empty for none
   authAnswerAudiences: ''
   # The audiences, comma separated, of the client applications whose owners talk with their assistant
-  # through the API, such as twake-mail: on /v1/chat and /v1/pending-calls, and on no other route;
+  # through the API, such as twake-mail: on /v1/chat, /v1/meeting-slots and /v1/pending-calls, and on no other route;
   # empty for none
   authClientAudiences: ''
   # The exact origins, comma separated, of the browser applications that may call those routes;
@@ -270,6 +270,18 @@ networkPolicy:
   # Extra egress rules, in NetworkPolicy syntax: for Twake Space's API or the AI gateway
   # (config.llmGatewayUrl) when they are not behind APISIX
   extraEgress: []
+  # Prometheus' namespace, whose Prometheus pods alone may then scrape /metrics; empty lets none in.
+  # The metrics are served on the API's port, so this lets those pods reach that port, API included
+  prometheusNamespace: ''
+  # The labels that tell the Prometheus pods from the others of that namespace
+  prometheusPodLabels:
+    app.kubernetes.io/name: prometheus
+
+# Has the Prometheus operator scrape /metrics; its PodMonitor CRD must be installed
+podMonitor:
+  enabled: false
+  # What Prometheus selects its PodMonitors by, such as release: obs-stack
+  labels: {}
 
 # The matrix role keeps the assistants' encryption state on a volume
 persistence:

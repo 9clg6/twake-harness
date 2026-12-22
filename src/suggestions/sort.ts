@@ -1,4 +1,5 @@
 import { makeLlmModel, type LlmMessage, type LlmModel, type LlmRoute } from '../llm/client.js';
+import type { Metrics } from '../metrics/metrics.js';
 import type { Quoted } from './job.js';
 
 // The least probability at which messages are taken to arrange a meeting. It is a net: the model
@@ -16,12 +17,13 @@ export const DECISION_TIMEOUT_MS = 5000;
 
 // The gateway's decision model, held to the limits above wherever it is called from: the matrix
 // role's channels and the agents' turns
-export function makeDecisionModel(route: LlmRoute, model: string): LlmModel {
+export function makeDecisionModel(route: LlmRoute, model: string, metrics?: Metrics): LlmModel {
 	return makeLlmModel({
 		route,
 		model,
 		maxTokens: DECISION_MAX_TOKENS,
-		timeoutMs: DECISION_TIMEOUT_MS
+		timeoutMs: DECISION_TIMEOUT_MS,
+		...(metrics === undefined ? {} : { metrics })
 	});
 }
 

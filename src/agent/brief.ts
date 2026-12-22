@@ -441,6 +441,8 @@ interface Writing {
 	// Whether the owner asked for it in their turn, which keeps it in their conversation as its
 	// call and its answer, in place of the brief itself
 	readonly inTurn: boolean;
+	// What its reads and its model call carry in the audit
+	readonly correlationId: string;
 	// Whether it tells the rest of their day, as the brief they asked for does, whether in their turn
 	// or on their yes to the question it gave way to: their meetings not over yet
 	readonly restOfDay: boolean;
@@ -1423,7 +1425,7 @@ export function makeBriefRunner(deps: BriefRunnerDeps): BriefRunner {
 						told,
 						log,
 						{ date, timeZone, locale },
-						callerOf(principal.id, spending, log)
+						callerOf(principal.id, spending, log, writing.correlationId)
 					)
 				: { text: null, tokens: 0 };
 		// The model's brief repeats titles people wrote, unasked, every morning: its Markdown renders
@@ -1659,6 +1661,7 @@ export function makeBriefRunner(deps: BriefRunnerDeps): BriefRunner {
 			refusedFor,
 			inTurn: false,
 			restOfDay: false,
+			correlationId: input.correlationId,
 			mayOffer: { roomId, correlationId: input.correlationId }
 		};
 		if (idle) {
@@ -1758,6 +1761,7 @@ export function makeBriefRunner(deps: BriefRunnerDeps): BriefRunner {
 			refusedFor,
 			inTurn: false,
 			restOfDay,
+			correlationId: id,
 			mayOffer: { roomId, correlationId: id }
 		};
 		const context: ToolContext = {
@@ -1876,6 +1880,7 @@ export function makeBriefRunner(deps: BriefRunnerDeps): BriefRunner {
 			refusedFor: null,
 			inTurn: true,
 			restOfDay: true,
+			correlationId: context.correlationId ?? id,
 			mayOffer: null
 		};
 		if (missing.length > 0) return ask(writing, context.correlationId ?? id, missing, asked);
