@@ -9,6 +9,8 @@ The Twake AI gateway counts what each person spends on models, by feature, for t
 - **What a call names.** The owner's address as the typed identifier `email:<address>`, in the `x-litellm-customer-id` header, or in the `user` of the body when a header cannot carry it (an accent); and in the `metadata` of the body the `service_detail` and the `initiator` of the AI quota contracts. The service itself, `harness`, is the one the gateway's key carries.
 - **Six origins**, one name each, in `src/agent/attribution.ts`: `harness.turn` for the owner's words, `harness.wakeup`, `harness.suggestion`, `harness.brief` and `harness.room-sort` for the system, and `harness.meeting-slots` for the sentence of a search for a meeting slot, which is the owner's words too (initiator `user`). The first four are the origins admission counts a turn by, a search for a meeting slot counting as the owner's words, and a call names the origin of the usage it adds to.
 
+Through the gateway alone, a call also carries in `x-correlation-id` the correlation id of its turn, brief or suggestion, as the contract calls do, or the event id of the message sorted; none when a header cannot carry it.
+
 Where the harness had to choose:
 
 - The brief an owner asks for in a turn is their turn, as its tokens are already counted in their day, not a brief.

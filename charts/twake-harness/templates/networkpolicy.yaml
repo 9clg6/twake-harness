@@ -11,7 +11,7 @@ spec:
       {{- include "twake-harness.selectorLabels" . | nindent 6 }}
   policyTypes: [Ingress, Egress]
   # Only the gateway reaches the harness, and the harness only reaches the gateway and its database,
-  # and the broker for the worker role that listens to it
+  # and the broker for the worker role that listens to it or publishes the statistics to it
   ingress:
     - from:
         - namespaceSelector:
@@ -20,6 +20,18 @@ spec:
       ports:
         - port: {{ .Values.service.port }}
           protocol: TCP
+    {{- if .Values.networkPolicy.prometheusNamespace }}
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.networkPolicy.prometheusNamespace }}
+          podSelector:
+            matchLabels:
+              {{- toYaml .Values.networkPolicy.prometheusPodLabels | nindent 14 }}
+      ports:
+        - port: {{ .Values.service.port }}
+          protocol: TCP
+    {{- end }}
   egress:
     - to:
         - namespaceSelector:
@@ -44,7 +56,7 @@ spec:
         - port: {{ $.Values.networkPolicy.databasePort }}
           protocol: TCP
     {{- end }}
-    {{- if and (include "twake-harness.listens" .) .Values.networkPolicy.rabbitmqNamespace }}
+    {{- if and (or (include "twake-harness.listens" .) (include "twake-harness.publishes" .)) .Values.networkPolicy.rabbitmqNamespace }}
     - to:
         - namespaceSelector:
             matchLabels:

@@ -278,6 +278,21 @@ function probe(h: TestHarness) {
 	};
 }
 
+// Checks that give no count: a call that failed, or words that hold no list of claims. Neither
+// may be logged as a check that found nothing
+const UNCOUNTED = [
+	['fails', 'failed', { failWith: 503 }],
+	['answers a page', 'failed', { html: '<html><body>Busy</body></html>' }],
+	['answers words', 'unreadable', { content: 'Je ne sais pas.' }],
+	['answers nothing', 'unreadable', { content: null }],
+	['answers JSON cut short', 'unreadable', { content: '{"claims":[1,}' }],
+	['answers JSON with no claims', 'unreadable', { content: '{"sentences":[1]}' }],
+	['answers claims that are no list', 'unreadable', { content: '{"claims":"2"}' }],
+	// Something found that nobody can place is not nothing found
+	['names a sentence the answer lacks', 'unreadable', { content: '{"claims":[99]}' }],
+	['names a sentence in words', 'unreadable', { content: '{"claims":["2"]}' }]
+] as const;
+
 describe('a turn whose answer is held to the data it was given (TURN_GROUNDING on)', () => {
 	let h: TestHarness;
 	let p: ReturnType<typeof probe>;
@@ -366,10 +381,16 @@ describe('a turn whose answer is held to the data it was given (TURN_GROUNDING o
 			keys: 1,
 			unfoundedKeys: 0,
 			sentences: 2,
+			status: 'checked',
 			claims: 1,
 			durationMs: expect.any(Number)
 		});
-		expect(grounded[1]).toMatchObject({ keys: 1, unfoundedKeys: 0, claims: 0 });
+		expect(grounded[1]).toMatchObject({
+			keys: 1,
+			unfoundedKeys: 0,
+			status: 'checked',
+			claims: 0
+		});
 		expect(p.logged(mark, 'answer rewritten')).toHaveLength(1);
 		expect(p.logged(mark, 'answer still ungrounded')).toHaveLength(0);
 		const lines = JSON.stringify([...grounded, ...p.logged(mark, 'answer rewritten')]);
@@ -583,20 +604,33 @@ describe('a turn whose answer is held to the data it was given (TURN_GROUNDING o
 		expect(p.logged(mark, 'answer grounded')[0]).toMatchObject({ keys: 1, unfoundedKeys: 1 });
 	});
 
-	it.each([
-		['fails', { failWith: 503 }],
-		['answers a page', { html: '<html><body>Busy</body></html>' }],
-		['answers words', { content: 'Je ne sais pas.' }],
-		['answers JSON of another shape', { content: '{"claims":"2"}' }]
-	] as const)('leaves the answer as it is when the check model %s', async (_, check) => {
-		use({ reads: [READ_TASK], draft: DRAFT, rewrite: REWRITE, check });
-		const reply = await chatAs(h, 'alice', OWNER_ASKS);
+	it('logs the draft and its rewrite as skipped, with no count, when there was no result to check against', async () => {
+		use({ draft: 'WEB-13 est fermée.', rewrite: 'Je n’ai rien lu de WEB-12 pour l’instant.' });
+		const mark = p.mark();
+		await chatAs(h, 'alice', 'Et WEB-12 ?');
 
-		expect(reply.answer).toBe(DRAFT);
-		// It was asked, and changed nothing
-		expect(p.groundChecks().length).toBeGreaterThan(0);
-		expect(p.rewrites()).toHaveLength(0);
+		expect(p.logged(mark, 'answer grounded')).toEqual([
+			expect.objectContaining({ status: 'skipped', claims: null, keys: 1, unfoundedKeys: 1 }),
+			expect.objectContaining({ status: 'skipped', claims: null, keys: 1, unfoundedKeys: 0 })
+		]);
 	});
+
+	it.each(UNCOUNTED)(
+		'leaves the answer as it is and logs no count when the check model %s (%s)',
+		async (_, status, check) => {
+			use({ reads: [READ_TASK], draft: DRAFT, rewrite: REWRITE, check });
+			const mark = p.mark();
+			const reply = await chatAs(h, 'alice', OWNER_ASKS);
+
+			expect(reply.answer).toBe(DRAFT);
+			// It was asked, and changed nothing
+			expect(p.groundChecks()).toHaveLength(1);
+			expect(p.rewrites()).toHaveLength(0);
+			expect(p.logged(mark, 'answer grounded')).toEqual([
+				expect.objectContaining({ status, claims: null, keys: 1, unfoundedKeys: 0 })
+			]);
+		}
+	);
 
 	it('does not ground the answer of a turn an event started, as it does the owner’s', async () => {
 		const scene: Scene = {
@@ -814,7 +848,13 @@ describe('a deployment that only measures the grounding (TURN_GROUNDING measure)
 		expect(p.groundChecks()).toHaveLength(1);
 		const grounded = p.logged(mark, 'answer grounded');
 		expect(grounded).toHaveLength(1);
-		expect(grounded[0]).toMatchObject({ keys: 1, unfoundedKeys: 0, sentences: 2, claims: 1 });
+		expect(grounded[0]).toMatchObject({
+			keys: 1,
+			unfoundedKeys: 0,
+			sentences: 2,
+			status: 'checked',
+			claims: 1
+		});
 		// Nothing is written again
 		expect(p.rewrites()).toHaveLength(0);
 		expect(p.logged(mark, 'answer rewritten')).toHaveLength(0);
@@ -822,6 +862,57 @@ describe('a deployment that only measures the grounding (TURN_GROUNDING measure)
 		// The conversation keeps the draft
 		const stored = await storedMessages(h, 'alice', reply.session_id ?? '');
 		expect(stored.at(-1)).toMatchObject({ role: 'assistant', content: DRAFT });
+	});
+
+	it('logs a check that really found nothing as checked, with a count of 0', async () => {
+		use({ reads: [READ_TASK], draft: DRAFT });
+		const mark = p.mark();
+		const reply = await chatAs(h, 'alice', OWNER_ASKS);
+
+		expect(reply.answer).toBe(DRAFT);
+		expect(p.logged(mark, 'answer grounded')).toEqual([
+			expect.objectContaining({ status: 'checked', claims: 0 })
+		]);
+	});
+
+	it('counts only the valid sentence numbers of a check that also names others', async () => {
+		use({ reads: [READ_TASK], draft: DRAFT, check: { content: '{"claims":[1,99]}' } });
+		const mark = p.mark();
+		const reply = await chatAs(h, 'alice', OWNER_ASKS);
+
+		expect(reply.answer).toBe(DRAFT);
+		expect(p.logged(mark, 'answer grounded')).toEqual([
+			expect.objectContaining({ status: 'checked', claims: 1 })
+		]);
+	});
+
+	it.each(UNCOUNTED)(
+		'sends the answer as it is, logs no count and still holds its keys when the check model %s (%s)',
+		async (_, status, check) => {
+			const invented = `${DRAFT} WEB-13 attend Noé.`;
+			use({ reads: [READ_TASK], draft: invented, rewrite: REWRITE, check });
+			const mark = p.mark();
+			const reply = await chatAs(h, 'alice', OWNER_ASKS);
+
+			expect(reply.answer).toBe(invented);
+			expect(p.groundChecks()).toHaveLength(1);
+			expect(p.rewrites()).toHaveLength(0);
+			expect(p.logged(mark, 'answer grounded')).toEqual([
+				expect.objectContaining({ status, claims: null, keys: 2, unfoundedKeys: 1 })
+			]);
+		}
+	);
+
+	it('logs an answer of a turn with no tool result as skipped, with no count, and still holds its keys', async () => {
+		use({ draft: 'WEB-13 est fermée.' });
+		const mark = p.mark();
+		const reply = await chatAs(h, 'alice', 'Et WEB-12 ?');
+
+		expect(reply.answer).toBe('WEB-13 est fermée.');
+		expect(p.groundChecks()).toHaveLength(0);
+		expect(p.logged(mark, 'answer grounded')).toEqual([
+			expect.objectContaining({ status: 'skipped', claims: null, keys: 1, unfoundedKeys: 1 })
+		]);
 	});
 
 	it('logs a task key the turn never read, and sends the answer as the model wrote it', async () => {

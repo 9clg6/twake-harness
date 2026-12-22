@@ -22,5 +22,17 @@ export default ts.config(
 			'no-console': 'error',
 			eqeqeq: ['error', 'always']
 		}
+	},
+	{
+		files: ['src/**/*.ts'],
+		rules: {
+			'no-restricted-syntax': [
+				'error',
+				{
+					selector: "CallExpression[callee.name='callerOf'][arguments.length<4]",
+					message: 'Pass the correlation id: a model call through the AI gateway carries it.'
+				}
+			]
+		}
 	}
 );

@@ -5,6 +5,7 @@ import type { Config } from '../config.js';
 import { readJsonColumn, withPrincipal, type Db, type Tx } from '../db/client.js';
 import { completeJob, enqueueJob, isJobHeld, type Job } from '../jobs/queue.js';
 import { startJobWorker, type Deferral, type JobWorker } from '../jobs/worker.js';
+import { framesOf } from '../logging/failures.js';
 import { fetchOwnerMessages } from '../assistants/locale.js';
 import { findAssistant, type AssistantRecord } from '../assistants/repository.js';
 import { BRIEF_QUESTION, BRIEF_RETRY } from '../briefs/questions.js';
@@ -734,7 +735,8 @@ export function startTurnWorker(options: TurnWorkerOptions): JobWorker {
 				roomId,
 				startsAt: new Date(proposal.start),
 				endsAt: new Date(proposal.end),
-				attempt
+				attempt,
+				probability: payload.probability
 			})
 		);
 		jobLog.info(
@@ -1014,6 +1016,7 @@ export function startTurnWorker(options: TurnWorkerOptions): JobWorker {
 	return startJobWorker({
 		db,
 		log,
+		metrics: agent.metrics,
 		kinds:
 			options.suggestions === undefined
 				? ['turn', 'resume']
@@ -1033,7 +1036,7 @@ export function startTurnWorker(options: TurnWorkerOptions): JobWorker {
 					return await suggest(quoted.data, job.deferrals > 0);
 				} catch (err: unknown) {
 					log.warn(
-						{ job: job.id, reason: err instanceof Error ? err.name : 'error' },
+						{ job: job.id, reason: err instanceof Error ? err.name : 'error', at: framesOf(err) },
 						'suggestion failed'
 					);
 					await noticeSuggestionFailed(quoted.data, 'job_failed', log).catch(
@@ -1054,7 +1057,7 @@ export function startTurnWorker(options: TurnWorkerOptions): JobWorker {
 					return await availability(asked.data, log.child({ reqId: `availability:${job.id}` }));
 				} catch (err: unknown) {
 					log.warn(
-						{ job: job.id, reason: err instanceof Error ? err.name : 'error' },
+						{ job: job.id, reason: err instanceof Error ? err.name : 'error', at: framesOf(err) },
 						'availability failed'
 					);
 				}

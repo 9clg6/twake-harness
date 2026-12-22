@@ -32,6 +32,13 @@ Categories: UX, UI, Product, Architecture, Infra, Tech.
 - Why: The principal of a person is the subject of their token, and nothing in it says which address, if any, is theirs. Naming them by an address made up from it would count their usage against someone else, and naming no one hides that no quota reaches them: a deployment whose tokens carry no address would bypass its quotas without a sign, hence the warning.
 - Scope: `src/agent/attribution.ts` (`callerOf`), the turn, brief, suggestion and intake call sites, `docs/architecture.md`, `docs/adr/0005-model-call-names-its-owner.md`.
 
+## 2026-12-03, [Product] Usage statistics are anonymous totals per deployment and day
+
+- Decision: the harness counts its usage as totals per deployment and day, published by the worker role to the `user-activity` exchange as CloudEvents, and never as events about a person: no owner, no pseudonym, no room, no text, and nothing at all about a day with fewer than 5 active owners but how many have an assistant and how many were active. It is off by default (`STATISTICS_ENABLED`).
+- Decided by: Clément Guyon (option A, asked for in the Claude Code session of 2026-12-03, "go harness"), to be confirmed by the DPO of the platform before any deployment turns it on.
+- Why: a stable pseudonym per user is personal data, which these totals do not need to answer how much assistants are used and how their suggestions end.
+- Scope: the api and matrix roles (counting), the worker role (publication), the chart, docs/statistics.md.
+
 ## 2026-12-17, [Architecture] A client application's token holds the owner's conversation, and the harness answers its browser's preflight when told to
 
 - Decision: `AUTH_CLIENT_AUDIENCES` names the audiences of client applications, such as Twake Mail's client id, whose tokens are accepted on `POST /v1/chat`, `GET /v1/pending-calls` and the approve and refuse of a pending call, and on no other route. The owner is still the `sub` of the token. `AUTH_ANSWER_AUDIENCES` stays as it was, on approve and refuse alone. `CORS_ALLOWED_ORIGINS` names the exact origins whose browser may call those same four routes: the harness answers their preflight itself, before the gateway's secret check, for `Authorization` and `Content-Type`, with no credentials, and nothing is sent when it is empty, by default.
@@ -45,3 +52,10 @@ Categories: UX, UI, Product, Architecture, Infra, Tech.
 - Decided by: Clément Guyon (the search goes through the harness), the shape by the agent (session on Twake Calendar's slot search), to be confirmed by the harness maintainers.
 - Why: Calendar knows what its user may read, and the harness has no right to read it; sending the ranges keeps the harness with no access to any agenda. A model that never sees a range cannot leak or invent one, and code ranks the slots the same way every time.
 - Scope: `src/meetings/`, `src/app.ts`, `src/agent/attribution.ts`, `src/llm/client.ts` (`timeoutMs` of a call), `docs/configuration.md`, `docs/architecture.md`, `README.md`, `CONTEXT.md`, `tests/meeting-slots.test.ts`, `tests/meeting-slots-search.test.ts`.
+
+## 2026-12-22, [Product] The reason of a refused suggestion is kept whether or not the statistics are on
+
+- Decision: The reason an owner gives when they refuse a suggestion is kept on its row whatever `STATISTICS_ENABLED`, and goes with the row. The probability of the sorting is kept there too. The daily statistics are unchanged: nothing is counted for them while off.
+- Decided by: agent (session on the harness metrics), to be confirmed by the harness maintainers.
+- Why: `harness_suggestions_closed_total` counts how suggestions end in every deployment, and without the reason a refusal for another time or as not useful would show as a plain one.
+- Scope: `src/app.ts`, `src/suggestions/`, `migrations/0108_suggestion_probability.sql`, `docs/architecture.md`.

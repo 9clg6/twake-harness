@@ -2,12 +2,13 @@
 
 The [README](../README.md) says what the harness does for an owner and their assistant. These pages are the reference for whoever runs it or changes it: what each part does, setting by setting. A section often sends the reader to another by its name, such as "(see Consent)": the list below says which page holds each one.
 
-- [Architecture](architecture.md): the service as a whole, [Roles](architecture.md#roles), [Behind the gateway](architecture.md#behind-the-gateway), [Jobs between roles](architecture.md#jobs-between-roles), [Admission](architecture.md#admission), [Model calls](architecture.md#model-calls), [Identity](architecture.md#identity) and [Contracts as tools](architecture.md#contracts-as-tools).
+- [Architecture](architecture.md): the service as a whole, [Roles](architecture.md#roles), [Behind the gateway](architecture.md#behind-the-gateway), [Jobs between roles](architecture.md#jobs-between-roles), [Admission](architecture.md#admission), [Model calls](architecture.md#model-calls), [Metrics](architecture.md#metrics), [Identity](architecture.md#identity) and [Contracts as tools](architecture.md#contracts-as-tools).
 - [Configuration](configuration.md): every environment variable, its default, and the migrations.
 - [Assistants](assistants.md): [While a turn works](assistants.md#while-a-turn-works), [Organization agent](assistants.md#organization-agent), [Skills](assistants.md#skills), [Session search](assistants.md#session-search), [Language](assistants.md#language) and [Time zone](assistants.md#time-zone).
 - [Encryption](encryption.md): [Encryption](encryption.md#encryption), [The owner's sessions](encryption.md#the-owners-sessions) and [Key escrow](encryption.md#key-escrow).
 - [Events](events.md): [Events](events.md#events), [The activity exchange](events.md#the-activity-exchange), [Calendar's invitations](events.md#calendars-invitations), [Listening journal](events.md#listening-journal), [Listened sources](events.md#listened-sources), [Chat mentions](events.md#chat-mentions) and [Quiet hours](events.md#quiet-hours).
 - [Suggestions](suggestions.md): the meetings an assistant proposes from what is said in a channel or in a listened conversation.
+- [Statistics](statistics.md): the anonymous daily totals of the usage, which the worker role publishes to the platform's broker when the deployment turns them on.
 - [Morning brief](morning-brief.md): the brief of the owner's working day, its settings, and the brief they ask for.
 - [Consent](consent.md): what an assistant asks before it reads or writes, the token broker's permission, previews, deletion, the consent API and its metrics.
 - [Provisioning API](provisioning-api.md): how a client gives its user their assistant without the creator conversation.

@@ -1,3 +1,4 @@
+import { makeCounter, type Labels } from '../metrics/series.js';
 import type { Answer, AnswerKind } from './answers.js';
 import type { CallSubject } from './repository.js';
 
@@ -30,37 +31,10 @@ export interface ConsentMetrics {
 	exposition(): string[];
 }
 
-type Labels = Readonly<Record<string, string>>;
-
-function escapeLabel(value: string): string {
-	return value.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/\n/g, '\\n');
-}
-
 // A call that waits for several reasons counts once, under all of them, so that a counter's
 // total stays the number of calls
 function labelsOf(call: CallSubject): Labels {
 	return { domain: call.domain, level: call.level, reason: [...call.reasons].sort().join('+') };
-}
-
-interface Counter {
-	add(labels: Labels): void;
-	lines(): string[];
-}
-
-function makeCounter(name: string): Counter {
-	const counts = new Map<string, number>();
-	return {
-		add: (labels) => {
-			const key = Object.entries(labels)
-				.map(([label, value]) => `${label}="${escapeLabel(value)}"`)
-				.join(',');
-			counts.set(key, (counts.get(key) ?? 0) + 1);
-		},
-		lines: () =>
-			counts.size === 0
-				? []
-				: [`# TYPE ${name} counter`, ...[...counts].map(([key, n]) => `${name}{${key}} ${n}`)]
-	};
 }
 
 export function makeConsentMetrics(): ConsentMetrics {

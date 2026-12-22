@@ -37,6 +37,12 @@ export interface EnqueueInput {
 	readonly groupKey?: string;
 }
 
+// A job as its claim returns it, with how long it waited, from when it was due, by the database's
+// clock
+export interface ClaimedJob extends Job {
+	readonly waitedMs: number;
+}
+
 interface JobRow {
 	id: number;
 	kind: string;
@@ -44,6 +50,7 @@ interface JobRow {
 	attempts: number;
 	deferrals: number;
 	deferred_for_ms: string;
+	waited_ms: string;
 }
 
 // Queued in the transaction given, a job goes out with what that transaction writes, or not at all
@@ -100,7 +107,7 @@ export async function claimJob(
 	db: Db,
 	kinds: readonly JobKind[],
 	holder: string
-): Promise<Job | null> {
+): Promise<ClaimedJob | null> {
 	const rows = await db.sql<JobRow[]>`
 		update jobs set status = 'running', locked_by = ${holder}, locked_at = now(), attempts = attempts + 1
 		where id = (
@@ -115,7 +122,8 @@ export async function claimJob(
 		)
 		returning id, kind, payload, attempts, deferrals,
 			coalesce((extract(epoch from now() - first_deferred_at) * 1000)::bigint, 0)
-				as deferred_for_ms`;
+				as deferred_for_ms,
+			(extract(epoch from now() - run_after) * 1000)::bigint as waited_ms`;
 	const row = rows[0];
 	if (row === undefined) return null;
 	return {
@@ -125,7 +133,8 @@ export async function claimJob(
 		attempts: Number(row.attempts),
 		holder,
 		deferrals: Number(row.deferrals),
-		deferredForMs: Number(row.deferred_for_ms)
+		deferredForMs: Number(row.deferred_for_ms),
+		waitedMs: Number(row.waited_ms)
 	};
 }
 

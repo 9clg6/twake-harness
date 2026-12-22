@@ -34,7 +34,10 @@ export const suggestPayloadSchema = z.object({
 	listened: z.boolean().optional(),
 	// The conversation's other member, the invitee, read in the room whether they wrote or not: only
 	// for a listened conversation, where the invitee is no longer the author of the messages
-	other: z.string().optional()
+	other: z.string().optional(),
+	// The decision model's, when it sorted the message: absent when the words decided, on a second
+	// try, and from a job queued by a previous version
+	probability: z.number().optional()
 });
 export type SuggestPayload = z.infer<typeof suggestPayloadSchema>;
 

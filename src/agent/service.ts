@@ -118,8 +118,10 @@ import {
 	type SuggestionResult
 } from './suggestion.js';
 import type { AvailabilityPayload } from '../suggestions/availability.js';
+import { makeMetrics, type Metrics } from '../metrics/metrics.js';
 import { makeDecisionModel } from '../suggestions/sort.js';
 import { callerOf } from './attribution.js';
+import { failureOf } from '../wakeups/logs.js';
 
 export type SessionTarget =
 	| { readonly kind: 'new' }
@@ -340,6 +342,7 @@ export interface AgentService {
 	readonly contracts: ContractCatalog;
 	readonly admission: Admission;
 	runOwnerTurn(input: OwnerTurnInput): Promise<OwnerTurnResult>;
+	readonly metrics: Metrics;
 	runAllowedCall(input: AllowedCallInput): Promise<AllowedCallResult>;
 	// What the owner's assistant proposes from the messages of a channel, if anything
 	runSuggestion(input: SuggestionInput): Promise<SuggestionResult>;
@@ -374,6 +377,8 @@ export interface AgentServiceDeps {
 	readonly clock?: Clock;
 	// Where its role counts the calls it freezes and those it replays
 	readonly consentMetrics: ConsentMetrics;
+	// Where its role times its model calls and its turns
+	readonly metrics?: Metrics;
 	// The sources as the harness knows them, set by a test whose brief makes a source offer; the
 	// harness's registry otherwise
 	readonly sources?: SourceRegistry;
@@ -382,6 +387,7 @@ export interface AgentServiceDeps {
 export function makeAgentService(deps: AgentServiceDeps): AgentService {
 	const { config, db } = deps;
 	const clock = deps.clock ?? SYSTEM_CLOCK;
+	const metrics = deps.metrics ?? makeMetrics();
 	// The persona's rules are in English; how to address people is told in the language the model
 	// speaks, when that language marks it
 	const withAddressing = (persona: string, messages: Messages): string =>
@@ -399,9 +405,10 @@ export function makeAgentService(deps: AgentServiceDeps): AgentService {
 			model: config.llm.model,
 			maxTokens: config.llm.maxTokens,
 			timeoutMs: config.llm.timeoutMs,
-			log: deps.log
+			log: deps.log,
+			metrics
 		});
-	const decisionModel = makeDecisionModel(config.llm.route, config.llm.decisionModel);
+	const decisionModel = makeDecisionModel(config.llm.route, config.llm.decisionModel, metrics);
 	const { consentMetrics } = deps;
 	const contracts = makeContractCatalog({ config, log: deps.log, consentMetrics });
 	// The sources the owner may have their assistant listen to, and the one a brief may offer after
@@ -716,27 +723,55 @@ export function makeAgentService(deps: AgentServiceDeps): AgentService {
 		return { kind: 'ok', outcome };
 	}
 
+	// The one place a turn is timed, the wait for its admission included. A turn that ran no model
+	// turn to its end, such as a busy one, is not timed.
 	async function runOwnerTurn(input: OwnerTurnInput): Promise<OwnerTurnResult> {
+		const started = performance.now();
+		const timed = (outcome: 'ok' | 'failed'): void =>
+			metrics.turn(input.origin ?? 'owner', outcome, performance.now() - started);
+		let result: OwnerTurnResult;
+		try {
+			result = await runCountedTurn(input, started);
+		} catch (err: unknown) {
+			timed('failed');
+			throw err;
+		}
+		if (result.kind === 'ok' || result.kind === 'failed') timed(result.kind);
+		return result;
+	}
+
+	async function runCountedTurn(input: OwnerTurnInput, started: number): Promise<OwnerTurnResult> {
 		const { principal } = input;
 		// Admitted before anything else runs; the slot is held until the turn ends. A yes that resumes
 		// a call spends its owner's day as their words do, whatever turn froze the call.
 		const decision = await admission.admit(principal.id, input.origin ?? 'owner');
 		if (!decision.ok) return { kind: 'busy', ...decision.refusal };
+		let result: OwnerTurnResult;
 		try {
-			return await gate.run(principal.id, () => runAdmittedTurn(input));
+			result = await gate.run(principal.id, () => runAdmittedTurn(input, started));
 		} finally {
 			decision.release();
 		}
+		if (result.kind === 'ok') await countExchange(input);
+		return result;
 	}
 
-	async function runAdmittedTurn(input: OwnerTurnInput): Promise<OwnerTurnResult> {
+	// The one place a turn is counted for the statistics: when it ended well, and was the owner's own
+	// words or the answer to their yes, never what their assistant did on its own. A failure to
+	// count is no failure of the turn, and its line names nothing of it.
+	async function countExchange(input: OwnerTurnInput): Promise<void> {
+		const own = input.origin === undefined || input.origin === 'owner';
+		const message = own && input.message !== null;
+		if (!message && input.resume === undefined) return;
+		try {
+			await admission.recordExchange(input.principal.id, { message });
+		} catch (err: unknown) {
+			input.log.warn({ err: failureOf(err) }, 'statistics not counted');
+		}
+	}
+
+	async function runAdmittedTurn(input: OwnerTurnInput, started: number): Promise<OwnerTurnResult> {
 		const { principal, target } = input;
-		// Whose every model call of this turn is, and why, as admission and the day's usage tell it: a
-		// yes that resumes a call is its owner's words, whatever turn froze the call. The assistant's
-		// model and the decision model, which routes, sorts and checks, say the same of the turn.
-		const caller = callerOf(principal.id, input.origin ?? 'owner', input.log);
-		const llm = assistantModel.as(caller);
-		const decision = decisionModel.as(caller);
 		{
 			// A short transaction settles rights and the session; the model call runs outside it.
 			const opened = await withPrincipal(db, principal, async (tx) => {
@@ -824,6 +859,12 @@ export function makeAgentService(deps: AgentServiceDeps): AgentService {
 			// A resumed turn keeps the correlation id of the turn that froze its call, so that the
 			// gateway's audit links both
 			const correlationId = approved?.correlationId ?? input.correlationId;
+			// Whose every model call of this turn is, and why, as admission and the day's usage tell it: a
+			// yes that resumes a call is its owner's words, whatever turn froze the call. The assistant's
+			// model and the decision model, which routes, sorts and checks, say the same of the turn.
+			const caller = callerOf(principal.id, input.origin ?? 'owner', input.log, correlationId);
+			const llm = assistantModel.as(caller);
+			const decision = decisionModel.as(caller);
 			const context: ToolContext = {
 				principalId: principal.id,
 				...(origin === undefined ? {} : { origin }),
@@ -1081,7 +1122,15 @@ export function makeAgentService(deps: AgentServiceDeps): AgentService {
 				}
 				if (!saved) return { kind: 'missing' };
 				await admission.recordUsage(principal.id, turn.tokens, input.origin ?? 'owner');
-				log.info({ answerLength: turn.answer.length, tokens: turn.tokens }, 'turn finished');
+				log.info(
+					{
+						answerLength: turn.answer.length,
+						tokens: turn.tokens,
+						durationMs: Math.round(performance.now() - started),
+						model: llm.model
+					},
+					'turn finished'
+				);
 				return {
 					kind: 'ok',
 					sessionId: session.id,
@@ -1147,6 +1196,7 @@ export function makeAgentService(deps: AgentServiceDeps): AgentService {
 
 	return {
 		llm: assistantModel,
+		metrics,
 		tools,
 		gate,
 		contracts,
