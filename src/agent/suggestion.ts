@@ -1225,7 +1225,7 @@ export function makeSuggestionRunner(deps: SuggestionDeps): SuggestionRunner {
 				try {
 					turn = await runTurn(
 						{
-							llm: llm.as(callerOf(owner, 'suggestion', turnLog)),
+							llm: llm.as(callerOf(owner, 'suggestion', turnLog, `suggest-${payload.eventId}`)),
 							tools: registry,
 							log: turnLog,
 							maxToolCalls: suggestionMaxToolCalls(config),

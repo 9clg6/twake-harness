@@ -107,28 +107,37 @@ export function makeSuggestionIntake(deps: IntakeDeps): SuggestionIntake {
 		llm: LlmModel,
 		owner: string,
 		quoted: readonly Quoted[],
-		text: string,
+		{ text, eventId }: ChannelMessage,
 		roomId: string
-	): Promise<boolean> {
+	): Promise<{ readonly caught: boolean; readonly probability: number | null }> {
+		const byWords = () => ({ caught: mayArrangeMeeting(text), probability: null });
 		if (sorting >= MAX_SORTING) {
 			log.info({ roomId, reason: 'busy' }, 'channel sorted by the words');
-			return mayArrangeMeeting(text);
+			return byWords();
 		}
 		sorting += 1;
 		try {
 			const started = performance.now();
 			const sorted = await llm
-				.as(callerOf(owner, 'room-sort', log))
+				.as(callerOf(owner, 'room-sort', log, eventId))
 				.complete(meetingRequest(quoted), []);
 			const probability = readMeeting(sorted.content);
+			const caught =
+				probability === null ? mayArrangeMeeting(text) : probability >= MEETING_THRESHOLD;
 			log.info(
-				{ roomId, probability, durationMs: Math.round(performance.now() - started) },
+				{
+					roomId,
+					eventId,
+					probability,
+					caught,
+					durationMs: Math.round(performance.now() - started)
+				},
 				'channel sorted'
 			);
-			return probability === null ? mayArrangeMeeting(text) : probability >= MEETING_THRESHOLD;
+			return { caught, probability };
 		} catch (err: unknown) {
 			log.warn({ roomId, err }, 'channel not sorted');
-			return mayArrangeMeeting(text);
+			return byWords();
 		} finally {
 			sorting -= 1;
 		}
@@ -209,8 +218,11 @@ export function makeSuggestionIntake(deps: IntakeDeps): SuggestionIntake {
 			// whoever wrote the message when they are among them, and of the first of them otherwise
 			const sortedFor =
 				owners.find((owner) => owner.toLowerCase() === sender.toLowerCase()) ?? owners[0] ?? sender;
-			if (llm !== undefined && !(await arranges(llm, sortedFor, quoted, message.text, roomId))) {
-				return;
+			let probability: number | null = null;
+			if (llm !== undefined) {
+				const sorted = await arranges(llm, sortedFor, quoted, message, roomId);
+				if (!sorted.caught) return;
+				probability = sorted.probability;
 			}
 			let queued = 0;
 			for (const owner of owners) {
@@ -220,6 +232,7 @@ export function makeSuggestionIntake(deps: IntakeDeps): SuggestionIntake {
 					eventId: message.eventId,
 					at: now(),
 					quoted,
+					...(probability === null ? {} : { probability }),
 					// A listened conversation, whose owner alone the message is read for, proposes from
 					// their own calendar alone, and invites the conversation's other member whether they
 					// wrote the message or not

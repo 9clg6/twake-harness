@@ -205,6 +205,71 @@ describe('what a model call of the harness tells a Twake gateway', () => {
 		});
 	});
 
+	describe('the correlation id its calls carry', () => {
+		const correlated = (): (string | undefined)[] =>
+			received().map((c) => c.headers['x-correlation-id']);
+		const allCarry = (id: string | undefined): void => {
+			expect(received().length).toBeGreaterThan(0);
+			expect(correlated()).toEqual(received().map(() => id));
+		};
+
+		it('is the one of its turn, which the turn’s contract calls carry too', async () => {
+			const before = h.apisix.contracts.calls.length;
+			await chatAs(ALICE, OWNER_ASKS);
+			const [contract] = h.apisix.contracts.calls.slice(before);
+			const id = contract?.headers['x-correlation-id'];
+			expect(id).toEqual(expect.any(String));
+			// The assistant's, the decision model's and the check model's calls alike
+			expect(madeBy(DECISION_MODEL).length).toBeGreaterThan(0);
+			expect(madeBy(CHECK_MODEL).length).toBeGreaterThan(0);
+			allCarry(id);
+		});
+
+		it('is the one of the suggestion that made it', async () => {
+			await h.app.agent.runSuggestion({
+				payload: {
+					owner: ALICE,
+					roomId: '!channel:test.local',
+					eventId: '$correlated',
+					at: Date.now(),
+					quoted: [{ author: '@bob:test.local', email: BOB, text: 'On se voit lundi à 10h ?' }]
+				},
+				attempt: 0,
+				waited: false,
+				log: h.app.log
+			});
+			allCarry('suggest-$correlated');
+		});
+
+		it('is the one of the brief that made it', async () => {
+			await h.app.agent.runBrief({
+				principal: { id: ALICE },
+				roomId: '!assistant-room:test.local',
+				told: '[brief] Voici ta journée.',
+				date: '2026-11-03',
+				log: h.app.log,
+				correlationId: 'brief-correlated',
+				assistantName: 'Lucie'
+			});
+			allCarry('brief-correlated');
+		});
+
+		it.each([
+			['the turn has none', undefined],
+			['a header cannot carry the turn’s', 'tour\nnuméro 1']
+		])('is not sent when %s, and the turn still answers', async (_, correlationId) => {
+			const result = await h.app.agent.runOwnerTurn({
+				principal: { id: ALICE },
+				target: { kind: 'new' },
+				message: 'Bonjour',
+				log: h.app.log,
+				...(correlationId === undefined ? {} : { correlationId })
+			});
+			expect(result.kind).toBe('ok');
+			allCarry(undefined);
+		});
+	});
+
 	describe('a turn an activity woke', () => {
 		it('names the owner, a wake-up and the system, on every call', async () => {
 			const result = await h.app.agent.runOwnerTurn({
@@ -308,6 +373,34 @@ describe('what a model call of the harness tells a Twake gateway', () => {
 			expect(resumed.length).toBeGreaterThanOrEqual(1);
 			expect(resumed.map(namedBy)).toEqual(resumed.map(() => ALICE_TURN));
 			expect(resumed.map((c) => c.via)).toEqual(resumed.map(() => 'ai-gateway'));
+		});
+
+		it('carries the correlation id of the turn that froze the call, not one of the yes', async () => {
+			const woken = await h.app.agent.runOwnerTurn({
+				principal: { id: ALICE },
+				target: { kind: 'new' },
+				message: EVENT_TO_CLOSE,
+				log: h.app.log,
+				origin: 'event',
+				event: { id: 'task-done-2', type: 'com.twake.tasks.task.assigned.v1' },
+				correlationId: 'turn-that-froze'
+			});
+			if (woken.kind !== 'ok' || woken.pendingCallId === undefined) {
+				throw new Error(`no call waits for its owner: ${JSON.stringify(woken)}`);
+			}
+			const before = received().length;
+			const yes = await h.app.inject({
+				method: 'POST',
+				url: `/v1/pending-calls/${woken.pendingCallId}/approve`,
+				headers: { authorization: `Bearer ${await h.issuer.mint({ sub: ALICE })}` },
+				payload: {}
+			});
+			expect(yes.statusCode).toBe(200);
+			const resumed = received().slice(before);
+			expect(resumed.length).toBeGreaterThanOrEqual(1);
+			expect(resumed.map((c) => c.headers['x-correlation-id'])).toEqual(
+				resumed.map(() => 'turn-that-froze')
+			);
 		});
 	});
 
@@ -459,6 +552,18 @@ describe('the sorting of the messages of a channel', () => {
 		expect(sorted()).toEqual([sortingOf(ALICE)]);
 	});
 
+	it('carries the event id of the message sorted as its correlation id', async () => {
+		const suggestions = intake();
+		await suggestions.onMessage(
+			room,
+			{ sender: '@alice:test.local', eventId: '$sorted-one', text: 'On se voit lundi à 10h ?' },
+			ALICE,
+			BOB
+		);
+		suggestions.stop();
+		expect(h.apisix.llm.sorts.map((c) => c.headers['x-correlation-id'])).toEqual(['$sorted-one']);
+	});
+
 	it('names who wrote the message when both people of the conversation have an assistant', async () => {
 		const suggestions = intake();
 		await suggestions.onMessage(room, {
@@ -492,5 +597,32 @@ describe('the sorting of the messages of a channel', () => {
 		});
 		suggestions.stop();
 		expect(sorted()).toEqual([sortingOf(BOB)]);
+	});
+});
+
+// The APISIX route is left as it was (ADR 0005): the correlation id goes to the Twake gateway alone
+describe('what a model call through APISIX carries of its turn', () => {
+	let h: TestHarness;
+	beforeAll(async () => {
+		h = await startTestHarness();
+	});
+	afterAll(async () => {
+		await h.close();
+	});
+
+	it('carries no correlation id, although the turn has one', async () => {
+		const result = await h.app.agent.runOwnerTurn({
+			principal: { id: ALICE },
+			target: { kind: 'new' },
+			message: 'Bonjour',
+			log: h.app.log,
+			correlationId: 'turn-apisix'
+		});
+		expect(result.kind).toBe('ok');
+		expect(h.apisix.llm.calls.map((c) => c.via)).toEqual(['apisix']);
+		const [sent] = h.apisix.llm.calls;
+		expect(sent?.headers).not.toHaveProperty('x-correlation-id');
+		expect(sent?.request.metadata).toBeUndefined();
+		expect(sent?.request.user).toBeUndefined();
 	});
 });

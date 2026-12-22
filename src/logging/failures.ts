@@ -49,6 +49,19 @@ const MAX_CAUSES = 10;
 // as likely to use
 const FAILURE_KEYS = ['err', 'error', 'cause', 'reason', 'rejection', 'rest'] as const;
 
+// Where in the code an error was thrown: the frames of its stack alone, without the message, which
+// may quote one of a channel's
+export function framesOf(err: unknown): string {
+	if (!(err instanceof Error) || err.stack === undefined) return '';
+	const message = err.stack.indexOf(err.message);
+	if (message === -1) return '';
+	return err.stack
+		.slice(message + err.message.length)
+		.split('\n')
+		.filter((line) => /^\s*at .*:\d+:\d+\)?$/.test(line))
+		.join('\n');
+}
+
 // A log call must never throw because of what it logs, as a getter that throws would make it
 function normalizeFailure(value: unknown): unknown {
 	try {

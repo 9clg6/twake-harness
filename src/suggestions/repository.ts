@@ -69,6 +69,7 @@ export interface SuggestionRecord {
 	readonly startsAt: Date;
 	readonly endsAt: Date;
 	readonly attempt: number;
+	readonly probability?: number | undefined;
 }
 
 export async function recordSuggestion(
@@ -77,9 +78,10 @@ export async function recordSuggestion(
 	suggestion: SuggestionRecord
 ): Promise<void> {
 	await tx.sql`
-		insert into suggestions (pending_call_id, owner, room_id, starts_at, ends_at, attempt)
+		insert into suggestions
+			(pending_call_id, owner, room_id, starts_at, ends_at, attempt, probability)
 		values (${suggestion.pendingCallId}, ${owner}, ${suggestion.roomId}, ${suggestion.startsAt},
-			${suggestion.endsAt}, ${suggestion.attempt})`;
+			${suggestion.endsAt}, ${suggestion.attempt}, ${suggestion.probability ?? null})`;
 }
 
 // Why the owner refused a suggestion, kept until the purge counts it, for the statistics

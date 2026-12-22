@@ -45,6 +45,7 @@ import { readJsonColumn, withPrincipal, type Db, type Tx } from './db/client.js'
 import { getMessages, type Locale, type Messages } from './i18n/messages.js';
 import { enqueueJob, type EnqueueInput } from './jobs/queue.js';
 import type { LlmModel } from './llm/client.js';
+import { makeMetrics, type Metrics } from './metrics/metrics.js';
 import { FAILURE_SERIALIZERS } from './logging/failures.js';
 import { makeMatrixAdmin } from './matrix/admin.js';
 import { announceCommands } from './matrix/commands.js';
@@ -103,6 +104,8 @@ export interface AppOptions {
 	// The consent counters its metrics serve, which the role brings when it counts some of its
 	// own, such as the worker role's expiries; new ones otherwise
 	readonly consentMetrics?: ConsentMetrics;
+	// What else its metrics serve, brought by a role that counts some of its own
+	readonly metrics?: Metrics;
 	// What the role adds to its health check, such as whether it listens to the broker: never a
 	// reason for the check to fail, which would restart the role
 	readonly health?: () => Readonly<Record<string, unknown>>;
@@ -391,6 +394,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
 	});
 
 	const consentMetrics = options.consentMetrics ?? makeConsentMetrics();
+	const metrics = options.metrics ?? options.agent?.metrics ?? makeMetrics();
 	const agent =
 		options.agent ??
 		makeAgentService({
@@ -398,6 +402,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
 			db,
 			log: app.log,
 			consentMetrics,
+			metrics,
 			...(options.llm === undefined ? {} : { llm: options.llm }),
 			...(options.clock === undefined ? {} : { clock: options.clock }),
 			...(options.sources === undefined ? {} : { sources: options.sources })
@@ -657,7 +662,8 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
 			),
 			'# TYPE harness_assistants_held gauge',
 			`harness_assistants_held ${assistants[0]?.n ?? 0}`,
-			...consentMetrics.exposition()
+			...consentMetrics.exposition(),
+			...metrics.exposition()
 		];
 		return reply.type('text/plain; version=0.0.4').send(`${lines.join('\n')}\n`);
 	});
@@ -1114,7 +1120,7 @@ export async function buildApp(options: AppOptions): Promise<FastifyInstance> {
 						if (!(await answerPendingCall(tx, principal.id, id, 'refused', answerId))) return false;
 						// Kept only now that this refusal decided the call: a reason that comes after another
 						// answer decides nothing
-						if (suggestion !== null && reason !== undefined && config.statistics !== null) {
+						if (suggestion !== null && reason !== undefined) {
 							await recordRefusalReason(tx, principal.id, id, reason);
 						}
 						// A no to the question of the owner's first brief stops their brief, as in the chat,

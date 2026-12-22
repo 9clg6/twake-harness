@@ -11,6 +11,7 @@ import { startReminderScheduler } from '../consents/reminder.js';
 import { startCurationScheduler } from '../curation/curation.js';
 import type { Db } from '../db/client.js';
 import { startListeningJournalPurgeScheduler } from '../journal/purge.js';
+import { makeMetrics } from '../metrics/metrics.js';
 import {
 	startStatisticsScheduler,
 	type StatisticsDeps,
@@ -82,12 +83,14 @@ export async function startWorkerRole(options: WorkerRoleOptions): Promise<Worke
 	const { config, db } = options;
 	const clock = options.clock ?? SYSTEM_CLOCK;
 	const consentMetrics = makeConsentMetrics();
+	const metrics = makeMetrics();
 	// The sources it listens to, by the name its health check gives them
 	const listeners = new Map<string, Listener>();
 	const app = await buildApp({
 		config,
 		db,
 		consentMetrics,
+		metrics,
 		// Whether it listens, which the check says without failing: a broker down does not restart
 		// the role, as the client connects again by itself
 		health: () =>
@@ -126,7 +129,8 @@ export async function startWorkerRole(options: WorkerRoleOptions): Promise<Worke
 		db,
 		app.log,
 		config.consent.requestLifetimeMs,
-		config.statistics === null ? undefined : { timeZone: config.timeZone }
+		config.statistics === null ? undefined : { timeZone: config.timeZone },
+		metrics
 	);
 	const statistics = startStatistics(deps, options);
 	const reminders = startReminderScheduler(deps, options.reminderCheckMs ?? REMINDER_CHECK_MS);

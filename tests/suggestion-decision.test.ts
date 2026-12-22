@@ -3,6 +3,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { grantConsent } from './helpers/consents.js';
 import { MEETING_CATALOG } from './helpers/fake-apisix.js';
 import { startMatrixHarness, type MatrixTestHarness } from './helpers/matrix-harness.js';
+import { total } from './helpers/metrics.js';
 import { startFakeSpace, type FakeSpace } from './helpers/space.js';
 import type { MatrixUser } from './helpers/synapse.js';
 
@@ -164,6 +165,17 @@ describe('a decision model tells the messages of channels that arrange a meeting
 		expect(
 			h.logLines().some((line) => line['msg'] === 'channel sorted' && line['probability'] === null)
 		).toBe(true);
+	});
+
+	it('shows the sorting’s calls on the matrix role’s metrics, which is the one that sorts', async () => {
+		const text = await (await fetch(`http://127.0.0.1:${h.port}/metrics`)).text();
+		expect(
+			total([text], 'harness_model_call_duration_seconds_count', {
+				model: 'nox-4b',
+				feature: 'harness.room-sort',
+				outcome: 'ok'
+			})
+		).toBeGreaterThanOrEqual(1);
 	});
 
 	it('has no model read the message of whoever turned suggestions off', async () => {

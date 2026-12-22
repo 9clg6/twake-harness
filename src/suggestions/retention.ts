@@ -1,6 +1,7 @@
 import type { FastifyBaseLogger } from 'fastify';
 
 import { withPrincipal, type Db, type Tx } from '../db/client.js';
+import type { Metrics } from '../metrics/metrics.js';
 import { HOUR_MS } from '../wakeups/retention.js';
 import { DAY_MS } from './repository.js';
 
@@ -9,22 +10,23 @@ import { DAY_MS } from './repository.js';
 // caps count, or the lifetime of a request when longer, and as long as its call waits for the
 // owner, as a refusal reads it. With the statistics on, each suggestion forgotten is added, in the
 // same transaction, to the total of the day it was made and of its outcome, which names no owner.
-// Resolves to how many rows went.
+// Resolves to how many rows went, and to how each suggestion ended, to be counted once the
+// transaction committed.
 export async function purgeSuggestionsOf(
 	tx: Tx,
 	owner: string,
 	lifetimeMs: number,
 	statistics?: { readonly timeZone: string }
-): Promise<number> {
+): Promise<{ readonly rows: number; readonly closed: readonly Gone[] }> {
 	const keptMs = Math.max(DAY_MS, lifetimeMs);
-	const gone = await tx.sql<{ day: string; outcome: string | null }[]>`
+	const gone = await tx.sql<Gone[]>`
 		delete from suggestions s
 		where s.owner = ${owner}
 			and s.created_at < now() - make_interval(secs => ${keptMs / 1000})
 			and not exists (
 				select 1 from pending_calls p
 				where p.owner = ${owner} and p.id = s.pending_call_id and p.status = 'open')
-		returning (s.created_at at time zone ${statistics?.timeZone ?? 'UTC'}::text)::date::text as day,
+		returning s.probability, (s.created_at at time zone ${statistics?.timeZone ?? 'UTC'}::text)::date::text as day,
 			-- How it ended, from the status of its call and, for a refusal, the reason its owner gave
 			(select case p.status
 				when 'approved' then 'accepted'
@@ -35,13 +37,16 @@ export async function purgeSuggestionsOf(
 	if (statistics !== undefined) await addOutcomes(tx, gone);
 	const mutes = await tx.sql`
 		delete from suggestion_mutes where owner = ${owner} and until is not null and until <= now()`;
-	return gone.length + mutes.count;
+	return { rows: gone.length + mutes.count, closed: gone };
 }
 
-async function addOutcomes(
-	tx: Tx,
-	gone: readonly { day: string; outcome: string | null }[]
-): Promise<void> {
+interface Gone {
+	readonly day: string;
+	readonly outcome: string | null;
+	readonly probability: number | null;
+}
+
+async function addOutcomes(tx: Tx, gone: readonly Gone[]): Promise<void> {
 	const totals = new Map<string, { day: string; outcome: string; n: number }>();
 	for (const { day, outcome } of gone) {
 		if (outcome === null) continue;
@@ -63,7 +68,8 @@ export async function purgeSuggestions(
 	db: Db,
 	log: FastifyBaseLogger,
 	lifetimeMs: number,
-	statistics?: { readonly timeZone: string }
+	statistics?: { readonly timeZone: string },
+	metrics?: Metrics
 ): Promise<number> {
 	const owners = (
 		await db.sql<{ owner: string }[]>`select owner from principal_index order by owner`
@@ -71,9 +77,13 @@ export async function purgeSuggestions(
 	let purged = 0;
 	for (const owner of owners) {
 		try {
-			purged += await withPrincipal(db, { id: owner }, (tx) =>
+			const { rows, closed } = await withPrincipal(db, { id: owner }, (tx) =>
 				purgeSuggestionsOf(tx, owner, lifetimeMs, statistics)
 			);
+			purged += rows;
+			for (const { outcome, probability } of closed) {
+				if (outcome !== null) metrics?.suggestionClosed(outcome, probability);
+			}
 		} catch (err: unknown) {
 			log.error({ owner, err }, 'suggestion purge of an owner failed');
 		}
@@ -91,10 +101,11 @@ export function startSuggestionPurgeScheduler(
 	db: Db,
 	log: FastifyBaseLogger,
 	lifetimeMs: number,
-	statistics?: { readonly timeZone: string }
+	statistics?: { readonly timeZone: string },
+	metrics?: Metrics
 ): SuggestionPurgeScheduler {
 	const tick = (): void => {
-		void purgeSuggestions(db, log, lifetimeMs, statistics).catch((err: unknown) =>
+		void purgeSuggestions(db, log, lifetimeMs, statistics, metrics).catch((err: unknown) =>
 			log.error({ err }, 'suggestion purge failed')
 		);
 	};
